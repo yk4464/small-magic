@@ -756,7 +756,7 @@ export function createSound({ offline = 0 } = {}) {
     to(flame.stove.g.gain, 0.6 + 0.9 * c); to(flame.tex.g.gain, 1.0 * c); to(flame.roar.gain, 0.12 + 0.5 * c); to(flame.low.gain, 0.2 + 0.8 * c);
     to(flame.bus.gain, 0.3 + 0.5 * c);
   }
-  // Wind gathered: the air round about drawn in to the staff, faster the longer it is held.
+  // 持续吹风只播放一层循环音效，不为每道阵风重复播放起手音效。
   function drawnFeed(c) {
     if (!drawn) {
       const v = voice({ air: 0.2 });
@@ -768,6 +768,7 @@ export function createSound({ offline = 0 } = {}) {
     to(drawn.band.frequency, 500 + 1300 * c); to(drawn.air.gain, 0.15 + 0.5 * c); to(drawn.low.gain, 0.15 + 0.7 * c); to(drawn.turn.frequency, 1.2 + 4 * c);
     to(drawn.bus.gain, 0.5 + 0.6 * c);
   }
+  function stopWind() { if (drawn) { drawn.end(0.12); drawn = null; } }
   // Frost poured: a hard hissing jet from the staff with a cold wind in it and weight under it; and where it lands, ice
   // forming and breaking, heard from there. Over water the ice is thick, and booms.
   function jetFeed(c, dt) {
@@ -1092,6 +1093,7 @@ export function createSound({ offline = 0 } = {}) {
   function cue(what, o) {
     if (what.startsWith('gather')) { moonCue(what, o); return; }
     if (what.startsWith('sun')) { sunCue(what, o); return; }
+    if (what === 'windStop') { stopWind(); return; }
     const at = t();
     // The Cleave: a soft glowing swoosh while the line is drawn; let go, a short ringing swoosh like a blade drawn,
     // and the world falls silent for the frozen instant; then the cut lands, a deep heavy hit, and stone grinds as
@@ -1460,7 +1462,7 @@ export function createSound({ offline = 0 } = {}) {
         if (keyWas && cast.key !== keyWas) seal(['fire', 'frost', 'wind', 'growth', 'explosion', 'singularity', 'tornado', 'time'].indexOf(cast.key) % 6, t(), 0.3, true);
         keyWas = cast.key;
         if (cast.key === 'fire' && cast.holding) flameFeed(cast.charge); else if (flame) { flame.end(0.12); flame = null; }
-        if (cast.key === 'wind' && cast.holding) drawnFeed(cast.charge); else if (drawn) { drawn.end(0.12); drawn = null; }
+        if (cast.pour === 'wind') { hushed(3, 5); drawnFeed(0.45); } else stopWind();
         if (cast.pour === 'frost') jetFeed(cast, dt); else if (jet) { jet.end(0.35); jet.there.end(0.8); jet = null; }
         if (theirs?.pour === 'frost') jetFeedTheirs(theirs, dt); else if (other.jet) { other.jet.end(0.35); other.jet.there.end(0.8); other.jet = null; }
         if (cast.pour === 'growth' && cast.target) bloomFeed(cast, dt); else if (bloom) { bloom.end(2.2); bloom = null; }
