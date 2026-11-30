@@ -23,7 +23,7 @@ export const WINDUP = 2.8;
 export const FALL = 0.25;
 const hash = (n) => { const s = Math.sin(n * 12.9898) * 43758.5453; return s - Math.floor(s); };
 
-export function createBlast({ air, world, fx, fire, ruin, scene }) {
+export function createBlast({ air, world, fx, fire, ruin, scene, frozen = () => false }) {
   const U = air.uniforms, rnd = fx.rnd, shared = () => Object.fromEntries(Object.keys(U).map((k) => [k, U[k]]));
 
   // --- the circles in the sky ---
@@ -235,6 +235,8 @@ export function createBlast({ air, world, fx, fire, ruin, scene }) {
       if (phase === 'idle') { U.uShock.value.w = 0; U.uPush.value[2].w = 0; light.power = 0; discs.forEach((m) => (m.visible = false)); wall.visible = false; }
     },
     update(dt, realDt, eye) {
+      // 爆裂的慢镜头需要真实时间才能结束，但时停连这段时间也会冻结。
+      if (frozen()) dt = realDt = 0;
       pace = 1; ink = 0; shake = 0; light.power = 0; blaze = 0;
       const far = Math.max(0, 1 - Math.hypot(C.x - eye.x, C.z - eye.z) / 110), now = U.uNow.value;
       top.copy(C).setY(C.y + TOP + 4);
@@ -285,20 +287,22 @@ export function createBlast({ air, world, fx, fire, ruin, scene }) {
         const n2 = (10 + 70 * charge) * dt * (falling ? 0 : 1);
         for (let q = Math.floor(n2) + (Math.random() < n2 % 1 ? 1 : 0); q > 0; q--) { const a = Math.random() * 6.283, r = (4 + 8 * charge) * Math.sqrt(Math.random()), x = C.x + Math.cos(a) * r, z = C.z + Math.sin(a) * r; fx.spawn({ kind: 3, x, y: Math.max(world.ground(x, z), world.water) + 0.2, z, vy: 3 + 5 * Math.random(), life: 0.8 + 0.6 * Math.random(), size: [0.12, 0.03], colour: [1, 0.45, 0.12] }); }
         if (!falling) {
-          fx.spawn({ kind: 6, x: top.x, y: top.y, z: top.z, life: 0.07, size: [1 + 4 * charge, 1 + 4 * charge], colour: [1, 0.45, 0.1], alpha: 0.5 * charge });
-          fx.spawn({ kind: 6, x: top.x, y: top.y, z: top.z, life: 0.07, size: [0.4 + 1.2 * charge, 0.4 + 1.2 * charge], colour: [1, 0.95, 0.8], alpha: charge });
+          if (dt > 0) {
+            fx.spawn({ kind: 6, x: top.x, y: top.y, z: top.z, life: 0.07, size: [1 + 4 * charge, 1 + 4 * charge], colour: [1, 0.45, 0.1], alpha: 0.5 * charge });
+            fx.spawn({ kind: 6, x: top.x, y: top.y, z: top.z, life: 0.07, size: [0.4 + 1.2 * charge, 0.4 + 1.2 * charge], colour: [1, 0.95, 0.8], alpha: charge });
+          }
           pillar.set(top, C, 0, 0.05, 0.1, [1, 0.3, 0.05], [1, 0.8, 0.5], 0.6 * charge * charge);
         } else {
           const k = Math.min(1, since / FALL);
           at.copy(top).lerp(C, k);
           pillar.set(top, at, 0, 0.5, 0.25, [3, 2.4, 1.6], [3, 3, 2.6], 3);
-          fx.spawn({ kind: 6, x: at.x, y: at.y, z: at.z, life: 0.06, size: [5, 5], colour: [1, 0.95, 0.8], alpha: 1 });
+          if (dt > 0) fx.spawn({ kind: 6, x: at.x, y: at.y, z: at.z, life: 0.06, size: [5, 5], colour: [1, 0.95, 0.8], alpha: 1 });
         }
         U.uPush.value[2].set(C.x, C.z, 20, -0.85 * charge);
         want = falling ? 1 : charge * 0.9;
         shake = 0.1 * charge * charge * far;
         Object.assign(light, { x: top.x, y: top.y - 8, z: top.z, r: 45, c: [2.4, 0.7, 0.18], power: 0.55 * charge });
-        if (falling && since >= FALL) impact();
+        if (dt > 0 && falling && since >= FALL) impact();
       } else if (phase === 'boom') {
         age += dt; real += realDt;
         // the instant: ink, and time all but stopped; then white, and time let go again
@@ -314,7 +318,7 @@ export function createBlast({ air, world, fx, fire, ruin, scene }) {
         shockR += (60 * Math.exp(-age * 0.9) + 12) * dt; shockP = Math.max(0, 1 - shockR / 90);
         U.uShock.value.set(C.x, C.z, shockR, 2.6 * shockP);
         U.uPush.value[2].w = 0;
-        for (let i = pending.length - 1; i >= 0; i--) {
+        for (let i = pending.length - 1; dt > 0 && i >= 0; i--) {
           const { d, tree } = pending[i];
           if (d > shockR) continue;
           pending.splice(i, 1);

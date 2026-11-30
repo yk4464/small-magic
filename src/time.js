@@ -9,8 +9,8 @@
 // Winding back undoes entries from the last; when time is let go the physics is put where the pieces then are,
 // going as they were, and the welds that had not yet broken are made again (ruin.js `memory`).
 //
-// Seen: the colour drains to a cold silver (gold while it winds back), a great dial of runes is written across the
-// sky and turns backward as time does, and motes hang in the stopped air.
+// Seen: a wave of ink drains the meadow to blue-grey and gold, a great dial of runes is written across the sky
+// and turns backward as time does, and motes hang in the stopped air.
 import * as THREE from 'three';
 import { SIGIL } from './sigil.js';
 
@@ -164,7 +164,7 @@ export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, s
     // (a whirlwind or a singularity gone back to has nobody holding it now: it is let go, and ends as it would)
     if (wound) { if (twister.phase !== 'idle' && twister.phase !== 'lift') twister.release(); if (hole.phase === 'open') hole.release(); for (const key in big) lastBig[key] = JSON.stringify(big[key].memory()); bareNow = world.bared; }
     treeNow.clear();
-    ring = 0; flash = 0.5;
+    stopAge = 1; releaseAge = 0;
     phase = 'idle'; wound = false; speed = 0; frac = 0; acc = 0;
   }
 
@@ -251,32 +251,30 @@ export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, s
   mg.setAttribute('position', new THREE.BufferAttribute(mp, 3)); mg.setAttribute('seed', new THREE.BufferAttribute(ms, 1));
   const motes = new THREE.Points(mg, new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    uniforms: { uOn: { value: 0 }, uReal: { value: 0 }, uTall: { value: 720 }, uHue: { value: new THREE.Vector3(1.6, 1.25, 0.7) } },
-    vertexShader: /* glsl */ `attribute float seed; uniform float uTall; uniform float uReal; varying float vA;
-      void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv; float tw = 0.55 + 0.45 * sin(uReal * (0.7 + 1.6 * seed) + seed * 40.0); vA = tw * smoothstep(0.6, 2.5, -mv.z) * (1.0 - smoothstep(22.0, 34.0, -mv.z)); gl_PointSize = uTall * (0.03 + 0.06 * seed * seed) / max(0.6, -mv.z); }`,
+    uniforms: { uOn: { value: 0 }, uTall: { value: 720 }, uHue: { value: new THREE.Vector3(1.6, 1.25, 0.7) } },
+    vertexShader: /* glsl */ `attribute float seed; uniform float uTall; varying float vA;
+      void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv; vA = (0.35 + 0.65 * seed) * smoothstep(0.6, 2.5, -mv.z) * (1.0 - smoothstep(22.0, 34.0, -mv.z)); gl_PointSize = uTall * (0.03 + 0.06 * seed * seed) / max(0.6, -mv.z); }`,
     fragmentShader: /* glsl */ `uniform float uOn; uniform vec3 uHue; varying float vA; void main() { vec2 d = gl_PointCoord - 0.5; float r = length(d) * 2.0; float a = exp(-r * r * 5.0) + 0.6 * exp(-r * 26.0); gl_FragColor = vec4(uHue * a * vA * uOn, 1.0); }`,
   }));
   motes.frustumCulled = false; motes.visible = false; motes.renderOrder = 9;
   scene.add(motes);
 
-  let hands = 0.9, spin = 0, ripple = 0, streak = 0, inkFor = 0, wave = 9;
-  let warming = 0, on = 0, written = 0, angle = 0, real = 0, ring = -1, flash = 0, gold = 0;
-  const centre = new THREE.Vector3();
+  let hands = 0.9, spin = 0, ripple = 0, streak = 0;
+  let warming = 0, on = 0, written = 0, gold = 0, stopAge = 1, releaseAge = 1;
   const cues = [];
 
-  function stop(feet, tip) {
+  function stop(feet) {
     // (what has happened since the last entry is written down first, the ground with it, so that nothing is left out of what can be gone back over)
     since = CELLS_EVERY; note(Math.max(acc, 1e-3)); acc = 0;
     phase = 'still'; frac = 0; speed = 0; wound = false; backFor = 0; most = Math.max(1, log.length);
-    centre.set(tip?.x ?? feet.x, tip?.y ?? feet.y, tip?.z ?? feet.z);
-    inkFor = 0.09; wave = 0;
+    stopAge = 0; releaseAge = 1;
     for (let i = 0; i < MOTES; i++) {
       const a = Math.random() * 6.283, r = 1.2 + 22 * Math.random() ** 0.7, x = feet.x + Math.cos(a) * r, z = feet.z + Math.sin(a) * r;
       mp[i * 3] = x; mp[i * 3 + 1] = world.ground(x, z) + 0.2 + 5.5 * Math.random() ** 1.6; mp[i * 3 + 2] = z; ms[i] = Math.random();
     }
     mg.attributes.position.needsUpdate = true; mg.attributes.seed.needsUpdate = true;
     for (const m of dials) m.position.set(feet.x, feet.y + m.userData.h, feet.z);
-    ring = 0; flash = 1; written = 0;
+    written = 0;
     cues.push('stop');
   }
 
@@ -288,18 +286,10 @@ export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, s
     get back() { return phase === 'back' && log.length ? speed : 0; },
     /** How much of what is written down is still ahead of where time now stands (1: none wound back; 0: all of it). */
     get left() { return phase === 'idle' ? 0 : Math.min(1, log.length / most); },
-    // (the colour is drained by half, toward a cold silver, so that fire is still fire; toward old gold while it winds back)
-    get dark() { return on * 0.86; },
-    get tint() { return [0.4 + 0.2 * gold, 0.47 + 0.02 * gold, 0.62 - 0.32 * gold, 0.5]; },
-    get white() { return flash * 0.35; },
-    get shockR() { return ring < 0 ? 0 : ring; },
-    get shockP() { return ring < 0 ? 0 : Math.max(0, 1 - ring / 90) * 0.8; },
-    get centre() { return centre; },
     get on() { return on; },
-    /** A frame of ink as it stops: 1, then -1, then none. */
-    get ink() { return inkFor > 0.045 ? 1 : inkFor > 0 ? -1 : 0; },
-    /** How far out from the middle of the view the colour has gone (9: all of it). */
-    get wave() { return wave; },
+    get gold() { return gold; },
+    get stopAge() { return stopAge; },
+    get releaseAge() { return releaseAge; },
     /** How much the picture is drawn out and its colours parted, while it is wound back. */
     get streak() { return streak; },
     /** How much of the world's time was gone back over this frame, in seconds (stretches skipped and all). */
@@ -310,10 +300,10 @@ export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, s
     get bytes() { return bytes; },
 
     /** The button, each frame, while this spell is in hand. */
-    hold(down, dt, feet, tip) {
+    hold(down, dt, feet) {
       if (down && !pressed) {
         pressed = true; heldFor = 0;
-        if (phase === 'idle') { stop(feet, tip); fresh = true; } else fresh = false;
+        if (phase === 'idle') { stop(feet); fresh = true; } else fresh = false;
       } else if (!down && pressed) {
         pressed = false;
         // (a press that wound time back leaves it stopped; only a short press of its own lets it go)
@@ -334,7 +324,7 @@ export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, s
 
     /** Before the world is drawn: if time is being wound back, the world is put back by so much. */
     before(dt) {
-      real += dt; went = 0;
+      went = 0;
       if (phase === 'back') {
         backFor += dt;
         speed = 0.6 + 2.6 * Math.min(1, backFor / 3.5) ** 1.5;
@@ -357,13 +347,11 @@ export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, s
       // (its hands run back as far as time has; its band of hours creeps; rings of light run in while it is wound)
       hands -= went * 1.15; spin += went * 0.1; if (phase === 'back') ripple += dt * 0.75;
       streak += ((phase === 'back' ? 0.5 + 0.17 * speed : 0) - streak) * Math.min(1, dt * 6);
-      inkFor = Math.max(0, inkFor - dt);
-      if (wave < 9) { wave += dt * 3.4; if (wave > 1.5) wave = 9; }
-      if (ring >= 0) { ring += dt * 150; if (ring > 90) ring = -1; }
-      flash = Math.max(0, flash - dt * 4);
+      stopAge = Math.min(1, stopAge + dt);
+      releaseAge = Math.min(1, releaseAge + dt);
       const show = on > 0.004 || warming-- > 0;
-      dials.forEach((m) => { m.visible = show; const u = m.material.uniforms; u.uOn.value = on; u.uWritten.value = written; u.uHands.value = hands; u.uSpin.value = spin; u.uGold.value = gold; u.uRipple.value = ripple; u.uReal.value = real; });
-      motes.visible = show; motes.material.uniforms.uOn.value = on * 0.9; motes.material.uniforms.uReal.value = real;
+      dials.forEach((m) => { m.visible = show; const u = m.material.uniforms; u.uOn.value = on; u.uWritten.value = written; u.uHands.value = hands; u.uSpin.value = spin; u.uGold.value = gold; u.uRipple.value = ripple; u.uReal.value = ripple; });
+      motes.visible = show; motes.material.uniforms.uOn.value = on * 0.9;
     },
     /** After the world has moved on by dt of its own time: it is written down. */
     after(dt) {
