@@ -25,7 +25,7 @@ const SETS = {
 /** The measures, from most to least. */
 export const GRADES = ['high', 'medium', 'low'];
 export const GRAPHICS = {
-  distance: { text: '渲染距离', values: [300, 800, 1600, 6000], label: (n) => `${n} 米` },
+  distance: { text: '渲染距离', values: Array.from({ length: 58 }, (_, i) => 300 + i * 100), label: (n) => `${n} 米` },
   scale: { text: '渲染比例', values: [0.5, 0.75, 1], label: (n) => `${Math.round(n * 100)}%` },
   samples: { text: '抗锯齿', values: [0, 2, 4], label: (n) => n ? `${n}× MSAA` : '关闭' },
   shadow: { text: '阴影分辨率', values: [1024, 2048, 4096], label: (n) => `${n}²` },

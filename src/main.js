@@ -692,6 +692,15 @@ if (!capture) {
   if (!testing) { third = Boolean(SET.behind) && !q.has('first'); settle(); }
   const BACK = { do: 'back', text: '返回' };
   const qualityLabel = () => grade.fixed ? gradeName(grade.name) : SET.quality === 'auto' ? `${gradeName('auto')}（${gradeName(grade.name)}）` : `${gradeName(SET.quality)}${Object.keys(SET.graphics ?? {}).length ? '（自定义）' : ''}`;
+  const choice = (command, text, current, options, extra = {}) => ({
+    do: command, text, current, options, value: options.find(([value]) => value === current)?.[1] ?? options[0][1], ...extra,
+  });
+  const setting = (field, text, options, { do: command = field, current = SET[field], off } = {}) => choice(command, text, current, options, { setting: field, off });
+  const SWITCH = [[true, '开启'], [false, '关闭']];
+  const PRESETS = ['auto', ...GRADES.slice().reverse()].map((name) => [name, gradeName(name)]);
+  const { distance, ...graphicChoices } = GRAPHICS;
+  const distanceStops = distance.values.map(distance.label);
+  const near = distance.values[0], far = distance.values.at(-1);
   const key = (k, what) => `<i>${k}</i><span>${what}</span>`;
   const pages = {
     main: () => ({
@@ -726,28 +735,29 @@ if (!capture) {
     settings: () => ({
       title: '设置',
       lines: [
-        { do: 'sound', text: '声音', value: SET.sound ? '开启' : '关闭' },
+        setting('sound', '声音', SWITCH),
         { do: 'volume', text: '音量', slide: SET.volume, home: 1, value: `${Math.round(SET.volume * 100)}%`, off: !SET.sound },
-        dev && { do: 'menus', text: '菜单音效', value: MENUS.find(([k]) => k === SET.menu)?.[1] ?? MENUS[0][1], off: !SET.sound },
-        music && { do: 'music', text: '音乐', value: SET.music ? '开启' : '关闭' },
-        music && !begun && { do: 'piece', text: '曲目', value: music.pieces.find((p) => p.id === SET.piece)?.name ?? '', off: !SET.music || !SET.sound },
-        { do: 'view', text: '视角', value: third ? '第三人称' : '第一人称', cycle: true },
+        dev && setting('menu', '菜单音效', MENUS, { do: 'menus', off: !SET.sound }),
+        music && setting('music', '音乐', SWITCH),
+        music && !begun && setting('piece', '曲目', music.pieces.map(({ id, name }) => [id, name]), { off: !SET.music || !SET.sound }),
+        setting('behind', '视角', [[true, '第三人称'], [false, '第一人称']], { do: 'view', current: third }),
         { do: 'graphics', text: '画质', value: qualityLabel() },
-        { do: 'fps', text: '帧率', value: SET.fps ? '显示' : '隐藏' },
+        setting('fps', '帧率', [[true, '显示'], [false, '隐藏']]),
         { do: 'mouse', text: '鼠标灵敏度', slide: mouseAt() / (MOUSE.length - 1), home: MOUSE.indexOf(100) / (MOUSE.length - 1), value: `${MOUSE[mouseAt()]}%` },
-        dev && { do: 'look', text: '视角转动速度', value: LOOKS[SET.look] ?? LOOKS[2] },
-        { do: 'padkind', text: '手柄按键样式', value: KINDS.find(([k]) => k === SET.pad)?.[1] ?? KINDS[0][1] },
-        { do: 'wind', text: '烈风施法', value: WINDS[windAt()][1] },
+        dev && setting('look', '视角转动速度', LOOKS.map((label, i) => [i, label]), { current: LOOKS[SET.look] ? SET.look : 2 }),
+        setting('pad', '手柄按键样式', KINDS, { do: 'padkind' }),
+        setting('wind', '烈风施法', WINDS),
         { do: 'defaults', text: '恢复默认设置' },
         BACK,
       ],
     }),
     graphics: () => ({
       title: '画质',
-      after: grade.fixed ? '<p class="small">当前画质由网址参数指定。</p>' : SET.quality === 'auto' ? '<p class="small">调整单项会以当前档位为基准，切换为手动设置。</p>' : '',
+      after: grade.fixed ? '<p class="small">当前画质由网址参数指定。</p>' : `<p class="small">渲染距离：拖动后松手应用，或用左右方向键调整后确认。${SET.quality === 'auto' ? '调整单项会以当前档位为基准，切换为手动设置。' : ''}</p>`,
       lines: [
-        { do: 'quality', text: '画质预设', value: qualityLabel(), off: grade.fixed },
-        ...Object.entries(GRAPHICS).map(([option, spec]) => ({ do: `graphic-${option}`, option, text: spec.text, value: spec.label(grade[option]), off: grade.fixed })),
+        choice('quality', '画质预设', SET.quality, PRESETS, { value: qualityLabel(), off: grade.fixed }),
+        { do: 'graphic-distance', option: 'distance', text: distance.text, value: distance.label(grade.distance), slide: (grade.distance - near) / (far - near), home: 1, stops: distanceStops, off: grade.fixed },
+        ...Object.entries(graphicChoices).map(([option, spec]) => choice(`graphic-${option}`, spec.text, grade[option], spec.values.map((v) => [v, spec.label(v)]), { option, value: spec.label(grade[option]), off: grade.fixed })),
         BACK,
       ],
     }),
@@ -792,28 +802,29 @@ if (!capture) {
       else if (act === 'copy') net.invite().then((r) => { copied = r; menu.draw(); });
       else if (act === 'sandbox') { const u = new URL(location.href); u.searchParams.set('sandbox', ''); location.href = u.toString().replace('sandbox=', 'sandbox'); }
       else if (act === 'pick') pickRules(l.rules);
-      else if (act === 'sound') { SET.sound = !SET.sound; settle(); menu.draw(); }
-      else if (act === 'fps') { SET.fps = !SET.fps; settle(); menu.draw(); }
-      else if (act === 'quality') { const all = ['auto', ...GRADES.slice().reverse()]; SET.quality = all[(all.indexOf(SET.quality) + 1) % all.length]; SET.graphics = null; settle(); menu.draw(); }
+      else if (l.setting) {
+        SET[l.setting] = l.selected;
+        if (l.setting === 'behind') third = SET.behind;
+        settle();
+        if (l.setting === 'pad') showDevice();
+        if (l.setting === 'menu') setTimeout(() => sound?.cue('menu', { what: 'choose', set: SET.menu }), 260);
+        menu.draw();
+      }
+      else if (act === 'quality') { SET.quality = l.selected; SET.graphics = null; settle(); menu.draw(); }
       else if (l.option && Object.hasOwn(GRAPHICS, l.option)) {
-        const { option } = l, { values } = GRAPHICS[option];
-        const value = values[(values.indexOf(grade[option]) + 1) % values.length];
+        const { option } = l;
+        const value = option === 'distance' ? distance.values[Math.round(l.to * (distance.values.length - 1))] : l.selected;
+        if (value === grade[option]) return;
         if (SET.quality === 'auto') SET.quality = grade.name;
         SET.graphics ??= {};
         if (value === gradeNamed(SET.quality)[option]) delete SET.graphics[option]; else SET.graphics[option] = value;
-        settle(); menu.draw();
+        settle();
+        if (option !== 'distance') menu.draw();
       }
-      else if (act === 'music') { SET.music = !SET.music; settle(); menu.draw(); }
       else if (act === 'volume') { const v = Math.min(1, Math.max(0, Math.round((l.to !== undefined ? l.to : SET.volume + 0.05 * l.by) * 20) / 20)); if (v !== SET.volume) { SET.volume = v; settle(); menu.draw(); } }
       else if (act === 'mouse') { const n = MOUSE.length - 1, i = Math.min(n, Math.max(0, l.to !== undefined ? Math.round(l.to * n) : mouseAt() + l.by)); if (MOUSE[i] / 100 !== SET.mouse) { SET.mouse = MOUSE[i] / 100; settle(); menu.draw(); } }
       // (all of Settings as it was made; what only ?dev shows is left as it is)
       else if (act === 'defaults') { Object.assign(SET, AS_MADE, dev ? { menu: SET.menu, look: SET.look } : null); third = SET.behind; settle(); showDevice(); menu.draw(); }
-      else if (act === 'menus') { const i = MENUS.findIndex(([k]) => k === SET.menu); SET.menu = MENUS[(i + 1) % MENUS.length][0]; settle(); menu.draw(); setTimeout(() => sound?.cue('menu', { what: 'choose', set: SET.menu }), 260); }
-      else if (act === 'piece') { const all = music.pieces, i = all.findIndex((p) => p.id === SET.piece); SET.piece = all[(i + 1) % all.length].id; settle(); menu.draw(); }
-      else if (act === 'view') { SET.behind = third = !third; settle(); menu.draw(); }
-      else if (act === 'look') { SET.look = (SET.look + 1) % LOOK.length; settle(); menu.draw(); }
-      else if (act === 'padkind') { const i = KINDS.findIndex(([k]) => k === SET.pad); SET.pad = KINDS[(i + 1) % KINDS.length][0]; settle(); showDevice(); menu.draw(); }
-      else if (act === 'wind') { SET.wind = WINDS[(windAt() + 1) % WINDS.length][0]; settle(); menu.draw(); }
       else if (act === 'back') { if (from === 'graphics') page('settings'); else if (!begun && (net?.state.phase === 'waiting' || net?.state.phase === 'joining')) net.leave(); else page(begun ? 'pause' : 'main'); }
       else if (pages[act]) page(act);
     },
@@ -877,10 +888,17 @@ if (!capture) {
   });
   addEventListener('keydown', (e) => {
     useDevice('keys');
-    if (e.code === 'KeyH') hint.classList.toggle('off');
+    if (e.code === 'KeyH' && !menu?.editing) hint.classList.toggle('off');
     if (!begun) { if (titleOn) { if (menu.key(e)) e.preventDefault(); } else if (!['F11', 'F12'].includes(e.code) && !e.ctrlKey && !e.metaKey && !e.altKey) start(false); return; }
     // (a menu over the game takes the keys; P carries on as it stopped)
-    if (menu?.shown) { if (e.code === 'KeyP' && !e.repeat) { if (paused) setPaused(false); else if (net?.playing) shut(); } else if (menu.key(e)) e.preventDefault(); return; }
+    if (menu?.shown) {
+      if (e.code === 'KeyP' && !e.repeat) {
+        if (menu.editing) menu.key({ code: 'Escape' });
+        else if (paused) setPaused(false);
+        else if (net?.playing) shut();
+      } else if (menu.key(e)) e.preventDefault();
+      return;
+    }
     // (P stops the game; against another player nothing can stop, and it only lets the mouse go and lays the menu over the fight)
     if (e.code === 'KeyP' && !e.repeat) { if (net?.playing) { document.exitPointerLock?.(); if (menu) page('pause'); } else setPaused(!paused); }
     if (e.code === 'KeyV' && !e.repeat) third = !third;
@@ -914,7 +932,11 @@ if (!capture) {
       was.side = side;
       if (south && !was.south) menu.key({ code: 'Enter' });
       else if (east && !was.east) menu.key({ code: 'Escape' });
-      else if (startDown && !was.start && begun) { if (paused) setPaused(false); else if (net?.playing) shut(); }
+      else if (startDown && !was.start && begun) {
+        if (menu.editing) menu.key({ code: 'Escape' });
+        else if (paused) setPaused(false);
+        else if (net?.playing) shut();
+      }
     } else if (begun && startDown && !was.start) { byPad = true; if (net?.playing) page('pause'); else setPaused(true); }
     was.start = startDown; was.south = south; was.east = east;
     requestAnimationFrame(padWatch);

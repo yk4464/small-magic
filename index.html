@@ -38,15 +38,16 @@
       #note { position: absolute; left: 9.7vh; bottom: 4.4vh; font-size: 1.4vh; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.6; }
       /* The title: the meadow itself, alive, and over its left side the game's name and one line of choices (menu.js).
          A small light marks the choice. On every page but the first the meadow is put out of focus behind it. */
-      #lobby { position: fixed; inset: 0; z-index: 5; color: #f6ead0; font-family: var(--ui-serif); transition: opacity 0.7s ease; }
+      #lobby { position: fixed; inset: 0; z-index: 5; display: grid; grid-template-rows: minmax(0, 1fr) auto; box-sizing: border-box; padding: 13vh 0 4.4vh; color: #f6ead0; font-family: var(--ui-serif); transition: opacity 0.7s ease; }
       #lobby[hidden] { display: none; }
       #lobby.gone { opacity: 0; pointer-events: none; }
       #lobby::before { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, rgba(10, 7, 22, 0.86) 0, rgba(10, 7, 22, 0.66) 22%, rgba(10, 7, 22, 0.22) 42%, rgba(10, 7, 22, 0) 58%), linear-gradient(0deg, rgba(10, 7, 22, 0.5), rgba(10, 7, 22, 0) 32%), linear-gradient(180deg, rgba(10, 7, 22, 0.35), rgba(10, 7, 22, 0) 22%); }
-      #lobby .col { position: absolute; left: 9vh; top: 13vh; width: min(78vh, 84vw); }
+      #lobby .col { position: relative; left: min(9vh, 8vw); width: min(78vh, 88vw); min-height: 0; display: flex; flex-direction: column; }
       #lobby h1 { margin: 0; font-size: 0; line-height: 0; }
       #lobby .under { margin: 1.5vh 0 0 0.6vh; font-size: 2.2vh; font-style: italic; letter-spacing: 0.07em; color: #f1d9a4; opacity: 0.85; text-shadow: 0 0.2vh 1.2vh rgba(10, 7, 22, 0.9); }
       #lobby .page { margin: 1.3vh 0 0 0.7vh; height: 2.2vh; font-size: 1.7vh; letter-spacing: 0.12em; text-transform: uppercase; color: #f1d9a4; opacity: 0.75; }
-      #lobby .body { margin-top: 4.4vh; }
+      #lobby .body { flex: 1; min-height: 0; margin-top: 4.4vh; overflow: hidden auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(241, 217, 164, 0.35) transparent; }
+      #lobby .body::after { content: ''; display: block; height: var(--choice-space, 0.6vh); }
       #lobby .list { display: flex; flex-direction: column; align-items: flex-start; gap: 0.35vh; }
       #lobby button { all: unset; position: relative; cursor: pointer; padding: 0.85vh 2vh 0.85vh 4.4vh; font-size: 3vh; letter-spacing: 0.1em; color: #f6ead0; opacity: 0.74; text-shadow: 0 0.2vh 1.3vh rgba(10, 7, 22, 0.85); transition: opacity 0.14s, transform 0.16s cubic-bezier(0.2, 0.7, 0.2, 1), color 0.14s; }
       #lobby button::before { content: ''; position: absolute; left: 1.2vh; top: 50%; width: 1.15vh; height: 1.15vh; margin-top: -0.58vh; transform: rotate(45deg) scale(0); background: #ffe2a0; box-shadow: 0 0 1.6vh 0.35vh rgba(255, 200, 110, 0.8); transition: transform 0.2s cubic-bezier(0.2, 0.7, 0.2, 1.5); }
@@ -54,15 +55,22 @@
       #lobby button.at::before { transform: rotate(45deg) scale(1); }
       #lobby button[disabled] { cursor: default; opacity: 0.34; }
       #lobby button.on { color: #ffe2a0; opacity: 0.9; }
-      #lobby button.slider .name { display: inline-block; min-width: 29vh; margin-right: 3vh; }
-      #lobby button .bar { display: inline-block; position: relative; vertical-align: middle; width: 24vh; height: 3vh; margin: -0.6vh 0 -0.2vh 0; cursor: ew-resize; touch-action: none; }
+      #lobby button.slider { display: grid; grid-template-columns: minmax(0, 29vh) minmax(0, 24vh) max-content; align-items: center; gap: min(3vh, 3vw); box-sizing: border-box; width: calc(100% - 1vh); transform: none; }
+      #lobby button .bar { position: relative; height: max(3vh, 24px); cursor: ew-resize; touch-action: none; }
       #lobby button .bar::before { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 0.28vh; margin-top: -0.14vh; border-radius: 0.2vh; background: rgba(246, 234, 208, 0.3); box-shadow: 0 0.2vh 1vh rgba(10, 7, 22, 0.8); }
       #lobby button .bar b { position: absolute; top: 50%; width: 0.16vh; height: 1.1vh; margin: -0.55vh 0 0 -0.08vh; background: rgba(246, 234, 208, 0.55); }
       #lobby button .bar i { position: absolute; left: 0; top: 50%; height: 0.28vh; margin-top: -0.14vh; border-radius: 0.2vh; background: #ffe2a0; box-shadow: 0 0 1vh rgba(255, 200, 110, 0.55); }
       #lobby button .bar i::after { content: ''; position: absolute; right: -0.55vh; top: 50%; width: 1.1vh; height: 1.1vh; margin-top: -0.55vh; transform: rotate(45deg); background: #ffe2a0; box-shadow: 0 0 1.4vh 0.3vh rgba(255, 200, 110, 0.75); }
       #lobby button[disabled] .bar { cursor: default; }
-      #lobby button.slider small { display: inline-block; min-width: 6vh; margin-left: 2.6vh; }
+      #lobby button.slider small { min-width: 6vh; margin-left: 0; white-space: nowrap; }
       #lobby button small { margin-left: 2vh; font-size: 1.9vh; font-style: italic; letter-spacing: 0.05em; color: #f1d9a4; opacity: 0.9; }
+      #lobby .chevron { display: inline-block; width: 0.85vh; height: 0.85vh; margin: 0 0 0.34vh 1.15vh; border: solid #f1d9a4; border-width: 0 1px 1px 0; transform: rotate(45deg); }
+      #lobby .choice-layer { position: absolute; inset: 0; }
+      #lobby .choices { position: absolute; box-sizing: border-box; width: max-content; max-width: calc(100% - 8px); overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; outline: none; border: 1px solid rgba(241, 217, 164, 0.45); border-radius: 0.45vh; background: #1b1727; box-shadow: 0 0.6vh 2.2vh rgba(10, 7, 22, 0.75); }
+      #lobby .choices [role="option"] { position: relative; padding: 0.72vh 2vh 0.72vh 3.5vh; cursor: pointer; font-size: clamp(14px, 2.1vh, 30px); letter-spacing: 0.06em; overflow-wrap: anywhere; }
+      #lobby .choices [aria-selected="true"] { color: #ffe2a0; }
+      #lobby .choices [aria-selected="true"]::before { content: ''; position: absolute; left: 1.4vh; top: 50%; width: 0.62vh; height: 0.62vh; background: #ffe2a0; transform: translateY(-50%) rotate(45deg); }
+      #lobby .choices .at { background: rgba(246, 234, 208, 0.14); }
       #lobby p { margin: 0 0 1.3vh 4.4vh; max-width: 62vh; font-size: 2.1vh; line-height: 1.5; letter-spacing: 0.05em; opacity: 0.9; text-shadow: 0 0.2vh 1.2vh rgba(10, 7, 22, 0.9); }
       #lobby p.small { font-size: 1.75vh; font-style: italic; opacity: 0.7; }
       #lobby p.link { font-size: 1.6vh; letter-spacing: 0.03em; opacity: 0.7; user-select: all; }
@@ -70,7 +78,13 @@
       #lobby .list + p { margin-top: 2.4vh; }
       #lobby .keys { display: grid; grid-template-columns: fit-content(50%) minmax(0, 1fr); gap: 0.9vh 3.4vh; margin: 0 0 3vh 4.4vh; font-size: 2vh; letter-spacing: 0.04em; text-shadow: 0 0.2vh 1.2vh rgba(10, 7, 22, 0.9); }
       #lobby .keys i { font-style: normal; color: #f4dca6; }
-      #lobby .foot { position: absolute; left: 9.7vh; bottom: 4.4vh; font-size: 1.45vh; font-style: italic; letter-spacing: 0.16em; opacity: 0.45; }
+      #lobby .foot { position: relative; left: min(9.7vh, 8.5vw); max-width: 88vw; margin-top: 2vh; font-size: clamp(11px, 1.45vh, 24px); font-style: italic; letter-spacing: 0.16em; opacity: 0.45; }
+      @media (max-height: 540px) {
+        #lobby { padding-top: 6vh; }
+        #lobby .body { margin-top: 3vh; }
+        #lobby button { padding-block: max(5px, 0.85vh); font-size: max(14px, 3vh); }
+        #lobby button small { font-size: max(12px, 1.9vh); }
+      }
       /* The marks of a controller's buttons (pads.js): flat, the game's one gold, as large as the text they stand in. */
       .pb { display: inline-flex; flex: none; align-items: center; justify-content: center; box-sizing: border-box; vertical-align: -0.3em; height: 1.5em; font-style: normal; font-weight: 700; font-size: 0.86em; line-height: 1; letter-spacing: 0.02em; text-transform: none; color: #f4dca6; text-shadow: none; white-space: nowrap; }
       .pb.pbr { width: 1.5em; min-width: 1.5em; border-radius: 50%; background: rgba(17, 12, 34, 0.86); box-shadow: inset 0 0 0 0.09em #f1d9a4; }
