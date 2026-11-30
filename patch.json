@@ -1,0 +1,13 @@
+{
+	"project": "blendi/small-magic",
+	"version": "2.5.1",
+	"channel": "public",
+	"files": "dist",
+	"recipe": {
+		"test": {
+			"move_keys": [
+				"KeyW"
+			]
+		}
+	}
+}
