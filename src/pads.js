@@ -11,10 +11,10 @@ const SHAPES = {
   north: '<path d="M10 4.2 L15.8 14.6 H4.2 Z"/>',
 };
 const NAMES = {
-  ps: { l1: 'L1', r1: 'R1', l2: 'L2', r2: 'R2', l3: 'L3', r3: 'R3', start: 'Options', ls: 'Left stick', rs: 'Right stick', dpad: 'D-pad' },
-  xbox: { south: 'A', east: 'B', west: 'X', north: 'Y', l1: 'LB', r1: 'RB', l2: 'LT', r2: 'RT', l3: 'LS', r3: 'RS', start: 'Menu', ls: 'Left stick', rs: 'Right stick', dpad: 'D-pad' },
+  ps: { l1: 'L1', r1: 'R1', l2: 'L2', r2: 'R2', l3: 'L3', r3: 'R3', start: '选项键', ls: '左摇杆', rs: '右摇杆', dpad: '方向键' },
+  xbox: { south: 'A', east: 'B', west: 'X', north: 'Y', l1: 'LB', r1: 'RB', l2: 'LT', r2: 'RT', l3: 'LS', r3: 'RS', start: '菜单键', ls: '左摇杆', rs: '右摇杆', dpad: '方向键' },
 };
-export const KINDS = [['auto', 'by the controller'], ['ps', 'PlayStation'], ['xbox', 'Xbox']];
+export const KINDS = [['auto', '自动识别'], ['ps', 'PlayStation'], ['xbox', 'Xbox']];
 
 /** Which kind a pad is, by what it calls itself: 'ps' or 'xbox' (any other is shown as an Xbox pad: A, B, X, Y). */
 export function kindOf(id = '') {

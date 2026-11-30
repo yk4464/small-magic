@@ -21,18 +21,18 @@ import * as THREE from 'three';
 /** The Colossus is not finished: he is in the game only when the address says ?colossus. */
 export const COLOSSUS = new URLSearchParams(location.search).has('colossus');
 export const SPELLS = [
-  { key: 'fire', name: 'Fire', colour: '#ff7a1c', pour: false, sides: 3 },
-  { key: 'frost', name: 'Frost', colour: '#9fe6ff', pour: true, sides: 6 },
-  { key: 'wind', name: 'Wind', colour: '#dffff0', pour: false, sides: 4 },
-  { key: 'growth', name: 'Growth', colour: '#7dff5a', pour: true, sides: 5 },
-  { key: 'explosion', name: 'Explosion', colour: '#ff4a1c', pour: false, sides: 8 },
-  { key: 'singularity', name: 'Singularity', colour: '#a06bff', pour: false, sides: 7 },
-  { key: 'tornado', name: 'Tornado', colour: '#8fe0e4', pour: false, sides: 9 },
-  { key: 'time', name: 'Time', colour: '#ffd98a', pour: false, sides: 12 },
-  { key: 'cleave', name: 'Cleave', colour: '#fff1c9', pour: false, sides: 2 },
-  { key: 'gather', name: 'Gather', colour: '#f1e6c8', pour: false, sides: 11, sandbox: true },
-  { key: 'zenith', name: 'Zenith', colour: '#ffb42a', pour: false, sides: 6, sandbox: true },
-  { key: 'colossus', name: 'Colossus', colour: '#ffd27a', pour: false, sides: 10, sandbox: true },
+  { key: 'fire', name: '火焰', colour: '#ff7a1c', pour: false, sides: 3 },
+  { key: 'frost', name: '冰霜', colour: '#9fe6ff', pour: true, sides: 6 },
+  { key: 'wind', name: '烈风', colour: '#dffff0', pour: false, sides: 4 },
+  { key: 'growth', name: '生长', colour: '#7dff5a', pour: true, sides: 5 },
+  { key: 'explosion', name: '爆裂', colour: '#ff4a1c', pour: false, sides: 8 },
+  { key: 'singularity', name: '奇点', colour: '#a06bff', pour: false, sides: 7 },
+  { key: 'tornado', name: '龙卷风', colour: '#8fe0e4', pour: false, sides: 9 },
+  { key: 'time', name: '时间', colour: '#ffd98a', pour: false, sides: 12 },
+  { key: 'cleave', name: '斩切', colour: '#fff1c9', pour: false, sides: 2 },
+  { key: 'gather', name: '聚岩', colour: '#f1e6c8', pour: false, sides: 11, sandbox: true },
+  { key: 'zenith', name: '天顶', colour: '#ffb42a', pour: false, sides: 6, sandbox: true },
+  { key: 'colossus', name: '巨像', colour: '#ffd27a', pour: false, sides: 10, sandbox: true },
 ].filter((s) => s.key !== 'colossus' || COLOSSUS);
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 

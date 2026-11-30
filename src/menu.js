@@ -18,7 +18,7 @@
 export function createMenu({ root, name, under = '', pages, act, hear = () => {} }) {
   let page = null, at = 0, lines = [], esc = 'back', drawn = '', had = [], drag = -1;
   const kept = {};
-  root.innerHTML = `<div class="col"><h1>${name}</h1><div class="under">${under}</div><div class="page"></div><div class="body"></div></div><div class="foot">Arrows move &middot; Enter chooses &middot; Esc goes back</div>`;
+  root.innerHTML = `<div class="col"><h1>${name}</h1><div class="under">${under}</div><div class="page"></div><div class="body"></div></div><div class="foot">方向键移动 &middot; Enter 确认 &middot; Esc 返回</div>`;
   const el = { page: root.querySelector('.page'), body: root.querySelector('.body'), foot: root.querySelector('.foot') };
   const can = (i) => lines[i] && !lines[i].off;
   const pc = (v) => `${(Math.min(1, Math.max(0, v)) * 100).toFixed(2)}%`;

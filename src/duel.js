@@ -245,7 +245,7 @@ export function createDuel({ world, air, fx, scene, camera, walker, staff, me, o
       if (d > wide) continue;
       // (behind a wall from it: nothing)
       if (w !== on && walls.cross(b.p, w.chest)) continue;
-      if (w.ward >= 0) { sparks(w.chest, [0.7, 0.9, 1], 18, 4); if (b.by === you && w === foe || w === you) tell('blocked'); if (b.by === you && w === foe) hud.word('Warded', w.chest); if (net && w === you && b.by === foe) net.send({ k: 'w' }); continue; }
+      if (w.ward >= 0) { sparks(w.chest, [0.7, 0.9, 1], 18, 4); if (b.by === you && w === foe || w === you) tell('blocked'); if (b.by === you && w === foe) hud.word('被护盾挡下', w.chest); if (net && w === you && b.by === foe) net.send({ k: 'w' }); continue; }
       hurt(w, most * lerp(1, F.edge, d / wide) * (w === b.by ? F.self : 1), false, b.by);
     }
   }
@@ -325,7 +325,7 @@ export function createDuel({ world, air, fx, scene, camera, walker, staff, me, o
   }
   /** What lightning does to whoever of this page's own it has struck. */
   function shock(o, w) {
-    if (o.ward >= 0) { sparks(o.chest, [0.7, 0.9, 1], 18, 4); tell('blocked'); if (w === you) hud.word('Warded', o.chest); if (net && o === you) net.send({ k: 'w' }); return; }
+    if (o.ward >= 0) { sparks(o.chest, [0.7, 0.9, 1], 18, 4); tell('blocked'); if (w === you) hud.word('被护盾挡下', o.chest); if (net && o === you) net.send({ k: 'w' }); return; }
     hurt(o, Rl.spark.damage, false, w, 'spark');
     if (o === you) game.shake = Math.max(game.shake, 0.3);
   }
@@ -702,7 +702,7 @@ export function createDuel({ world, air, fx, scene, camera, walker, staff, me, o
       if (m.q) bitUntil = clock + 0.4;
       harm(w, m.a, Boolean(m.q), m.mine ? you : w, m.kind, m.hp, m.dead ? m.t : null);
       if (m.q && m.mine) game.hitMark = 0.7;
-    } else if (m.k === 'w') { tell('blocked'); hud.word('Warded', w.chest); }
+    } else if (m.k === 'w') { tell('blocked'); hud.word('被护盾挡下', w.chest); }
     else if (m.k === 't') {
       // he turned your fire back at you
       const i = bolts.findIndex((b) => b.id === m.id); if (i >= 0) bolts.splice(i, 1);
@@ -727,7 +727,7 @@ export function createDuel({ world, air, fx, scene, camera, walker, staff, me, o
      *  room's clock in ms, fightAt: when by that clock the first round begins, rival: their name }. */
     online(link) {
       net = { ...link, last: null, overAt: 0, blown: false };
-      foe.remote = true; game.rival = link.rival ?? 'Rival';
+      foe.remote = true; game.rival = link.rival ?? '对手';
       if (link.set) use(link.set);
       game.won.you = game.won.foe = 0; game.round = 1; game.phase = 'ready'; game.t = 0; boltN = 0; frostOwed = 0;
       stand();

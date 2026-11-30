@@ -47,17 +47,17 @@ try {
   for (let i = 0; i < 12; i++) { await p.waitForTimeout(100); seen.add((await menu()).at); }
   await stick([0, 0, 0, 0]); await p.waitForTimeout(150);
   check(seen.size >= 4, `the left stick held down goes on stepping (${seen.size} choices passed in 1.2 s)`);
-  for (let i = 0; i < 9 && (await menu()).at !== 'Controls'; i++) await press('up');
+  for (let i = 0; i < 9 && (await menu()).at !== '操作说明'; i++) await press('up');
   m = await menu();
-  check(m.at === 'Controls', `and the d-pad goes up to Controls (${m.at})`);
+  check(m.at === '操作说明', `and the d-pad goes up to 操作说明 (${m.at})`);
   await press('south'); await p.waitForTimeout(500);
   m = await menu();
   const text = await p.evaluate(() => document.querySelector('#lobby .keys')?.innerHTML ?? '');
-  check(m.page === 'Controls' && text.includes('pb') && text.includes('Lightning') && !text.includes('W A S D'), 'the bottom button chooses; the Controls page is the pad\'s');
+  check(m.page === '操作说明' && text.includes('pb') && text.includes('闪电') && !text.includes('W A S D'), 'the bottom button chooses; the Controls page is the pad\'s');
   await shot('2-controls');
   await press('east'); await p.waitForTimeout(400);
   m = await menu();
-  check(m.page === '' && m.all.includes('Practise'), 'the right button goes back');
+  check(m.page === '' && m.all.includes('单人练习'), 'the right button goes back');
 
   // --- into a duel ---
   for (let i = 0; i < 9 && (await menu()).at !== 'Practise'; i++) await press('up');
@@ -112,7 +112,7 @@ try {
   // --- stopped, and out ---
   await press('start'); await p.waitForTimeout(500);
   m = await menu();
-  check(m?.all.join(' | ') === 'Resume | Controls | Settings | Leave to the title' && m.foot.includes('pb'), `Start stops the game: ${m?.all.join(' | ')}`);
+  check(m?.all.join(' | ') === '继续游戏 | 操作说明 | 设置 | 返回标题画面' && m.foot.includes('pb'), `Start stops the game: ${m?.all.join(' | ')}`);
   await shot('4-paused');
   const t0 = await p.evaluate(() => window.lab.air.uniforms.uNow.value);
   await p.waitForTimeout(400);
@@ -135,14 +135,14 @@ try {
   await press('down'); await press('down'); await press('down');
   await press('south'); await p.waitForTimeout(1200);
   m = await menu();
-  check(m?.all.includes('Practise') && (await p.evaluate(() => document.body.classList.contains('titled'))), 'Leave to the title, chosen by the pad, is the title');
+  check(m?.all.includes('单人练习') && (await p.evaluate(() => document.body.classList.contains('titled'))), 'Leave to the title, chosen by the pad, is the title');
   // (shown as a PlayStation pad whatever it calls itself)
   for (let i = 0; i < 9 && (await menu()).at !== 'Settings'; i++) await press('down');
   await press('south'); await p.waitForTimeout(300);
-  for (let i = 0; i < 9 && !(await menu()).at.startsWith('Controller shown as'); i++) await press('down');
+  for (let i = 0; i < 9 && !(await menu()).at.startsWith('手柄按键样式'); i++) await press('down');
   await press('south'); await p.waitForTimeout(300);
   m = await menu();
-  check(m.at === 'Controller shown asPlayStation' && m.foot.includes('<svg'), `Settings can say how a pad is shown (${m.at})`);
+  check(m.at === '手柄按键样式PlayStation' && m.foot.includes('<svg'), `Settings can say how a pad is shown (${m.at})`);
   console.log(bad ? `${bad} FAILED` : 'all pass');
 } finally { await b.close(); }
 process.exit(bad ? 1 : 0);

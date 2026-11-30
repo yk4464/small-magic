@@ -15,6 +15,8 @@ import FRAME from './duel-frame.json';
 import { glyph } from './pads.js';
 
 const clamp = THREE.MathUtils.clamp, lerp = THREE.MathUtils.lerp;
+const RULE_NAMES = { now: '基础规则', duel: '竞技场与闪电', ring: '小型竞技场', fade: '衰减火球', spark: '闪电', blast: '强力爆炸' };
+export const duelRuleName = (key) => RULE_NAMES[key] ?? '';
 // THE SPELLS OF A DUEL, in the order they are shown. To add one, take one away or move one: this list, and nothing
 // else here. Each has a socket made for it in the frame of your life, whatever their number.
 //   k      its name, and what waits for it (a key of the wizard's `wait`), unless `wait` names another
@@ -24,8 +26,8 @@ const clamp = THREE.MathUtils.clamp, lerp = THREE.MathUtils.lerp;
 //   pad    what calls it on a controller: a button named by where it is (pads.js)
 //   needs  shown only under rules that have this turned on (`rules[needs].on`)
 const SPELLS = [
-  { k: 'spark', wait: 'bolt', art: 'lightning', c: '#9fc6ff', key: 'L', pad: 'r1', note: 'Tap', needs: 'spark' },
-  { k: 'bolt', art: '1', c: '#ff9a3c', key: 'L', pad: 'r1', note: 'Hold' },
+  { k: 'spark', wait: 'bolt', art: 'lightning', c: '#9fc6ff', key: 'L', pad: 'r1', note: '点按', needs: 'spark' },
+  { k: 'bolt', art: '1', c: '#ff9a3c', key: 'L', pad: 'r1', note: '长按' },
   { k: 'ward', art: 'ward', c: '#7fd8ff', key: 'R', pad: 'l2' },
   { k: 'wall', art: 'wall', c: '#f0bd62', key: 'F', pad: 'west' },
   { k: 'blast', art: '5', c: '#ff6a2a', key: 'Q', pad: 'north' },
@@ -55,7 +57,7 @@ const INK = {
 };
 
 const CSS = `
-  #duel { position: fixed; inset: 0; z-index: 4; pointer-events: none; overflow: hidden; color: #f6ead0; font: 600 15px/1.2 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif; text-shadow: 0 1px 4px rgba(6,4,16,.8); --u: clamp(0.8px, 0.115vh, 1.6px); --lw: min(41vw, calc(var(--u) * 580)); }
+  #duel { position: fixed; inset: 0; z-index: 4; pointer-events: none; overflow: hidden; color: #f6ead0; font: 600 15px/1.2 var(--ui-serif); text-shadow: 0 1px 4px rgba(6,4,16,.8); --u: clamp(0.8px, 0.115vh, 1.6px); --lw: min(41vw, calc(var(--u) * 580)); }
   /* a life: one painted ornament in the hand of the spell medallions: a ring of rune-cut gold for the wizard's face
      and a slim window for the life (ui/life-bar.webp); yours has a socket for each of your spells set into its lower
      border (drawn from ui/life-sockets.webp). Where things are in it was measured from the painting. */
@@ -104,8 +106,8 @@ const CSS = `
   #duel .round { position: absolute; top: calc(var(--u) * 8); left: 50%; width: calc(var(--u) * 74); margin-left: calc(var(--u) * -37); text-align: center; color: #f1d9a4; }
   #duel .round svg { display: block; width: 100%; height: auto; filter: drop-shadow(0 calc(var(--u) * 2) calc(var(--u) * 5) rgba(6,4,16,.65)); }
   #duel .round b { position: absolute; left: 0; right: 0; top: calc(var(--u) * 24); font-size: calc(var(--u) * 26); line-height: 1; font-weight: 700; letter-spacing: .04em; }
-  #duel .round small { display: block; margin-top: calc(var(--u) * 3); font-size: calc(var(--u) * 10.5); letter-spacing: .26em; text-transform: uppercase; opacity: .85; }
-  #duel .round em { display: block; margin-top: calc(var(--u) * 5); margin-left: -100%; margin-right: -100%; font-style: normal; font-size: calc(var(--u) * 12.5); letter-spacing: .2em; text-transform: uppercase; color: #fff3cf; white-space: nowrap; }
+  #duel .round small { display: block; margin-top: calc(var(--u) * 3); font-size: calc(var(--u) * 10.5); letter-spacing: .08em; text-transform: uppercase; opacity: .85; }
+  #duel .round em { display: block; margin-top: calc(var(--u) * 5); margin-left: -100%; margin-right: -100%; font-style: normal; font-size: calc(var(--u) * 12.5); letter-spacing: .08em; text-transform: uppercase; color: #fff3cf; white-space: nowrap; }
   #duel .said { position: absolute; top: 27%; left: 0; right: 0; text-align: center; font-size: clamp(28px, 5.4vh, 64px); letter-spacing: .2em; text-transform: uppercase; color: #f1d9a4; opacity: 0; transition: opacity .25s; text-shadow: 0 2px 14px rgba(6,4,16,.85); }
   #duel .said.on { opacity: 1; }
   #duel .aim { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
@@ -145,7 +147,7 @@ const CSS = `
   #duel .sp i em { font-style: normal; font-size: calc(var(--s) * .19); text-shadow: 0 calc(var(--u) * 1) 0 #0b0716, 0 0 calc(var(--u) * 3) #0b0716, 0 0 calc(var(--u) * 6) #0b0716; }
   #duel .struck { position: absolute; inset: 0; box-shadow: inset 0 0 140px 30px rgba(255,40,30,.75); opacity: 0; }
   #duel .chill { position: absolute; inset: 0; box-shadow: inset 0 0 160px 40px rgba(150,215,255,.8); opacity: 0; transition: opacity .2s; }
-  #duel .num { position: absolute; left: 0; top: 0; white-space: nowrap; font: 700 32px/1 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, serif; font-variant-numeric: lining-nums; letter-spacing: .01em; text-shadow: none; will-change: transform, opacity; opacity: 0;
+  #duel .num { position: absolute; left: 0; top: 0; white-space: nowrap; font: 700 32px/1 var(--ui-serif); font-variant-numeric: lining-nums; letter-spacing: .01em; text-shadow: none; will-change: transform, opacity; opacity: 0;
     filter: drop-shadow(0 .07em 0 rgba(17,12,34,.85)) drop-shadow(0 0 .3em var(--g)); }
   #duel .num .edge { position: absolute; left: 0; top: 0; color: #130d26; -webkit-text-stroke: .2em #130d26; }
   #duel .num .face { position: relative; background: linear-gradient(var(--a) 12%, var(--b) 55%, var(--c) 92%); -webkit-background-clip: text; background-clip: text; color: transparent; }
@@ -187,8 +189,8 @@ export function createDuelHud({ rules, camera }) {
   const tick = (a) => `<path transform="rotate(${a} 48 48)" d="M48 36 L50 28 L48 21 L46 28 Z"/>`;
   hud.innerHTML = `<style>${CSS}</style>
   <div class="chill"></div><div class="struck"></div>
-  ${lifeOf('you', 'You')}${lifeOf('foe', 'Rival')}
-  <div class="round"><svg viewBox="0 0 80 80"><defs><linearGradient id="duel-gold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff8dc"/><stop offset=".3" stop-color="#f3d58c"/><stop offset=".62" stop-color="#c99a45"/><stop offset="1" stop-color="#7d5a22"/></linearGradient></defs><circle cx="40" cy="40" r="35" fill="rgba(17,12,34,.86)"/><circle cx="40" cy="40" r="35" fill="none" stroke="url(#duel-gold)" stroke-width="2.6"/><circle cx="40" cy="40" r="30" fill="none" stroke="#fff3cf" stroke-width=".9" opacity=".75"/>${[0, 90, 180, 270].map((a) => `<path transform="rotate(${a} 40 40)" d="M40 1 l4 4 l-4 4 l-4 -4 Z" fill="url(#duel-gold)" stroke="#130d26" stroke-width=".7"/>`).join('')}</svg><b></b><small>Round</small><em></em></div>
+  ${lifeOf('you', '你')}${lifeOf('foe', '对手')}
+  <div class="round"><svg viewBox="0 0 80 80"><defs><linearGradient id="duel-gold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff8dc"/><stop offset=".3" stop-color="#f3d58c"/><stop offset=".62" stop-color="#c99a45"/><stop offset="1" stop-color="#7d5a22"/></linearGradient></defs><circle cx="40" cy="40" r="35" fill="rgba(17,12,34,.86)"/><circle cx="40" cy="40" r="35" fill="none" stroke="url(#duel-gold)" stroke-width="2.6"/><circle cx="40" cy="40" r="30" fill="none" stroke="#fff3cf" stroke-width=".9" opacity=".75"/>${[0, 90, 180, 270].map((a) => `<path transform="rotate(${a} 40 40)" d="M40 1 l4 4 l-4 4 l-4 -4 Z" fill="url(#duel-gold)" stroke="#130d26" stroke-width=".7"/>`).join('')}</svg><b></b><small>回合</small><em></em></div>
   <div class="said"></div>
   <div class="aim"><svg viewBox="0 0 96 96">${[45, 135, 225, 315].map(tick).join('')}<circle cx="48" cy="48" r="20"/></svg><div class="dot"></div></div>
   <div class="soon">${SPELLS.map(nearOf).join('')}</div>`;
@@ -416,11 +418,12 @@ export function createDuelHud({ rules, camera }) {
     word,
     update(dt, { you, foe, game, mind, biting }) {
       life('you', you.hp, game.won.you, dt); life('foe', foe.hp, game.won.foe, dt);
-      el.name.textContent = game.rival ?? (mind.asleep ? 'Rival · still (T)' : mind.calm ? 'Rival · calm (T)' : 'Rival');
+      el.name.textContent = game.rival ?? (mind.asleep ? '对手 · 静止（T）' : mind.calm ? '对手 · 停止攻击（T）' : '对手');
       el.round.textContent = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'][game.round - 1] ?? game.round;
       // (which rules are being tried, and what the left button does by them)
-      if (el.rules.textContent !== game.rules) el.rules.textContent = game.rules;
-      const said = game.phase === 'ready' ? `Round ${game.round}` : game.phase === 'over' ? (foe.dead ? 'Round won' : 'Round lost') : game.phase === 'done' ? (game.won.you > game.won.foe ? 'You win' : 'You lose') : '';
+      const ruleName = duelRuleName(game.set);
+      if (el.rules.textContent !== ruleName) el.rules.textContent = ruleName;
+      const said = game.phase === 'ready' ? `第 ${game.round} 回合` : game.phase === 'over' ? (foe.dead ? '本回合获胜' : '本回合落败') : game.phase === 'done' ? (game.won.you > game.won.foe ? '你赢了' : '你输了') : '';
       if (said) el.said.textContent = said;
       el.said.classList.toggle('on', Boolean(said));
       el.struck.style.opacity = game.hurt * 0.8; el.chill.style.opacity = you.chilled > 0 ? 0.7 : 0;
