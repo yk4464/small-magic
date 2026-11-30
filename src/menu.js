@@ -11,6 +11,7 @@
 //             slide   it is a slider, and this is where its mark stands along it (0 to 1). It is not chosen: left
 //                     and right (or A and D) hand it to `act` with `by` (-1 or 1), and the mouse, pressed or drawn
 //                     along it, with `to` (0 to 1). `home`: where along it it stands as made (a notch is cut there)
+//             cycle   左右键也可以确认此选项，长按时不重复切换
 //   after   what is written under them (HTML)
 //   esc     what Esc does here, if not 'back' (the name of one of its choices' `do`)
 // Moved by the arrows or W and S, chosen by Enter or Space, left by Esc; or by the mouse. `hear(what)` is told of
@@ -53,6 +54,10 @@ export function createMenu({ root, name, under = '', pages, act, hear = () => {}
   let ticked = 0;
   const tick = () => { const now = performance.now(); if (now - ticked > 70) { ticked = now; hear('move'); } };
   function slide(by) { const l = lines[at]; if (!l || l.off || l.slide === undefined) return false; kept[page] = at; act({ ...l, by }, page); tick(); return true; }
+  function across(by, repeat) {
+    if (can(at) && lines[at].cycle) { if (!repeat) choose(); return true; }
+    return slide(by);
+  }
   function slideTo(i, e) {
     const bar = el.body.querySelector(`button[data-i="${i}"] .bar`), l = lines[i];
     if (!bar || !l || l.off || l.slide === undefined) return;
@@ -88,8 +93,8 @@ export function createMenu({ root, name, under = '', pages, act, hear = () => {}
       else if (c === 'ArrowDown' || c === 'KeyS') step(1);
       else if (c === 'Enter' || c === 'NumpadEnter' || c === 'Space') { if (!e.repeat) choose(); }
       else if (c === 'Escape' || c === 'Backspace') { if (!e.repeat) back(); }
-      else if (c === 'ArrowLeft' || c === 'KeyA') return slide(-1);
-      else if (c === 'ArrowRight' || c === 'KeyD') return slide(1);
+      else if (c === 'ArrowLeft' || c === 'KeyA') return across(-1, e.repeat);
+      else if (c === 'ArrowRight' || c === 'KeyD') return across(1, e.repeat);
       else return false;
       return true;
     },
