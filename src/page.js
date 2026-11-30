@@ -23,6 +23,7 @@ export function createPage(renderer, samples = 4) {
       layout(location = 0) out vec4 outC;
       uniform vec4 uSear; uniform vec4 uSearB; uniform vec4 uNova; uniform vec3 uNovaAt;
       uniform vec4 uDust; uniform vec4 uDustB; uniform vec3 uDustCam; uniform mat4 uDustInvVP; uniform vec2 uDustNF;
+      uniform vec4 uTimeStop;
       // (where a ray from o along d goes into and out of a ball of radius R about the middle: no hit, the first is past the second)
       vec2 dustBall(vec3 o, vec3 d, float R) { float b = dot(o, d), h = b * b - dot(o, o) + R * R; if (h < 0.0) return vec2(1e9, -1e9); h = sqrt(h); return vec2(-b - h, -b + h); }
       float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -262,11 +263,9 @@ export function createPage(renderer, samples = 4) {
         c *= mix(vec3(1.0), vec3(0.76, 0.6, 0.52), uHeat);
         // a great spell being gathered: the day goes dark and red, and only what burns keeps its light
         float dl = dot(c, vec3(0.2126, 0.7152, 0.0722));
-        // (stopped time drains the colour from everything but what is warm: fire, embers and red flowers keep theirs)
+        // (warm colours survive Gather's tint)
         float warm = uDoomWarm * smoothstep(0.25, 0.6, (c.r - c.b) / max(c.r, 0.001)) * smoothstep(0.0, 0.25, (c.r - c.g) / max(c.r, 0.001)) * smoothstep(0.015, 0.06, c.r);
-        c = mix(c, dl * uDoomCol + c * uDoomKeep, uDoom * (1.0 - smoothstep(1.5, 3.0, dl)) * (1.0 - 0.9 * warm) * (uWave > 8.0 ? 1.0 : 1.0 - smoothstep(uWave - 0.2, uWave, length((vUv - 0.5) * asp0))));
-        // (time stopping: the edge of that wave, as it goes out from the middle of the view)
-        if (uWave < 8.0) { float wd = (length((vUv - 0.5) * asp0) - uWave) / 0.018; c += vec3(1.0, 0.85, 0.55) * exp(-wd * wd) * 0.5 * (1.0 - uWave / 1.5); }
+        c = mix(c, dl * uDoomCol + c * uDoomKeep, uDoom * (1.0 - smoothstep(1.5, 3.0, dl)) * (1.0 - 0.9 * warm));
         // Zenith: a second sun. All that is seen is brighter and warmer for it, what was light already gone to white-gold, and its glare stands in the air about it
         if (uSearB.y > 0.0) {
           float nl = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -433,9 +432,37 @@ export function createPage(renderer, samples = 4) {
             c = mix(c, uCutStep.y > 2.5 ? INDIGO : mix(GOLD, LIGHT, 0.4), min(I, 1.0));
           }
         }
+        // 时停用固定的轮廓和放射纹，扩散过后不再变换图案。
+        if (uTimeStop.x > 0.002 || uTimeStop.z < 0.32 || uTimeStop.w < 0.24) {
+          vec2 q = (vUv - 0.5) * asp0;
+          float r = length(q) / length(asp0 * 0.5), stop = uTimeStop.z, go = uTimeStop.w;
+          float front = 0.12 + 1.03 * smoothstep(0.0, 0.32, stop);
+          float covered = 1.0 - smoothstep(front - 0.06, front + 0.02, r);
+          float rim = (1.0 - smoothstep(0.005, 0.028, abs(r - front))) * (1.0 - smoothstep(0.26, 0.32, stop));
+          float echo = (1.0 - smoothstep(0.003, 0.008, abs(r - front + 0.065))) * (1.0 - smoothstep(0.18, 0.32, stop));
+          float negative = 1.0 - smoothstep(0.04, 0.16, stop);
+          float shade = dot(c, vec3(0.2126, 0.7152, 0.0722));
+          float tone = smoothstep(0.08, 0.83, shade);
+          vec3 cold = mix(vec3(0.045, 0.063, 0.095), vec3(0.78, 0.88, 0.90), tone);
+          vec3 sepia = mix(vec3(0.095, 0.045, 0.026), vec3(1.0, 0.85, 0.53), tone);
+          vec3 still = mix(cold, sepia, uTimeStop.y);
+          still = mix(still, c, 0.28 * smoothstep(0.045, 0.28, c.r - c.b));
+          c = mix(c, still * (1.0 - 0.20 * r), 0.87 * uTimeStop.x * covered);
+          if (negative > 0.0) {
+            float a = atan(q.y, q.x + 1e-5) / 6.2831853 * 116.0;
+            float h = hash(vec2(floor(a), 8.0));
+            float ray = (1.0 - smoothstep(0.055, 0.15, abs(fract(a) - 0.5))) * smoothstep(0.36 + 0.4 * h, 0.58 + 0.4 * h, r);
+            vec3 ink = mix(vec3(0.85, 0.78, 0.59), vec3(0.068, 0.042, 0.12), smoothstep(0.26, 0.59, shade));
+            c = mix(c, ink, covered * negative * 0.83);
+            c *= 1.0 - 0.55 * ray * negative;
+          }
+          float release = (1.0 - smoothstep(0.004, 0.019, abs(r - 1.12 * smoothstep(0.0, 0.24, go)))) * (1.0 - smoothstep(0.12, 0.24, go));
+          c = mix(c, vec3(1.0, 0.84, 0.45), clamp(rim * 0.85 + echo * 0.38 + release * 0.65, 0.0, 1.0));
+        }
         outC = vec4(c, 1.0);
       }`,
   });
+  print.uniforms.uTimeStop = { value: new THREE.Vector4(0, 0, 1, 1) };
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), print);
   quad.frustumCulled = false;
   const stage = new THREE.Scene();
@@ -451,7 +478,7 @@ export function createPage(renderer, samples = 4) {
     set doom(v) { print.uniforms.uDoom.value = v; },
     set doomWarm(v) { print.uniforms.uDoomWarm.value = v; },
     set rewind(v) { print.uniforms.uRewind.value = v; },
-    set wave(v) { print.uniforms.uWave.value = v; },
+    time(on, gold, stopAge, releaseAge) { print.uniforms.uTimeStop.value.set(on, gold, stopAge, releaseAge); },
     /** The colour the day goes dark to. */
     doomTint(r, g, b, keep = 0.05) { print.uniforms.uDoomCol.value.set(r, g, b); print.uniforms.uDoomKeep.value = keep; },
     /** A singularity as the eye sees it: at a place in the world, of so great a radius (m), so strongly there (0 none), and how hard the view is drawn to it. */
