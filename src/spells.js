@@ -4,7 +4,7 @@
 // button is let go, and are bigger the longer it was held; some pour for as long as it is held.
 //   Fire    thrown. A bolt that bursts where it lands and sets light to what will burn. Held: a ball of it.
 //   Frost   poured. Cold that whitens the grass, puts out fire, freezes water hard enough to walk on, rimes a tree.
-//   Wind    thrown. A gust that lays the grass flat ahead, strips leaves, and drives fire on. Held: a longer, wider one.
+//   Wind    点按放出一道阵风；长按持续吹，压低草叶、卷走树叶并助长火势。
 //   Growth  poured. What was burnt or frozen comes back, and more: long grass, and flowers where there were none.
 //   Tornado  called down over a place (twister.js), then led about by where the staff points for as long as the button is down.
 //   Singularity  held open over a place for as long as the button is down (hole.js); let go, it shuts and throws out what it took.
@@ -35,18 +35,22 @@ export const SPELLS = [
   { key: 'colossus', name: '巨像', colour: '#ffd27a', pour: false, sides: 10, sandbox: true },
 ].filter((s) => s.key !== 'colossus' || COLOSSUS);
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const WIND_HOLD = 0.2, WIND_STEP = 0.3;
 
-export function createSpells({ world, air, fx, fire, staff, beam, ruin, blast, hole, twister, time, cleave, giant, gather, zenith, camera, walker, dom, onSelect }) {
+export function createSpells({ world, air, fx, fire, staff, beam, ruin, blast, hole, twister, time, cleave, giant, gather, zenith, camera, walker, dom, canCast, onSelect }) {
   const U = air.uniforms, rnd = fx.rnd, cols = SPELLS.map((s) => new THREE.Color(s.colour));
   const dir = V(0, 0, -1), tip = V(0, 0, 0), tmp = V(0, 0, 0), flat = V(0, 0, 0);
   const bolts = [], gusts = [], flash = { x: 0, y: -999, z: 0, power: 0, r: 1, c: [1, 1, 1] }, shock = { x: 0, z: 0, r: 1, power: 0 };
   let aimed = null, origin = null;
   let selected = 0, down = false, hold = 0, sealPower = 0, cooldown = 0, kick = 0, beamPower = 0, beamKind = 'frost', channel = false, tether = false, leash = false, moon = false, noon = false;
+  let windMode = 'mixed', windAge = null, windTap = false, windNext = 0, windTrees = null;
+  const pressed = new Set();
   const beamTo = V(0, 0, -1);
-  const select = (i) => { if (time && time.phase !== 'idle' && ((i % SPELLS.length) + SPELLS.length) % SPELLS.length !== selected) time.end(); if (channel) { channel = false; blast.cancel(); } if (tether) { tether = false; hole.release(); } if (leash) { leash = false; twister.release(); } if (moon) { moon = false; gather.release(); } if (noon) { noon = false; zenith.release(); } cleave?.cancel(); if (giant?.busy && giant.phase !== 'after') giant.clear(); selected = ((i % SPELLS.length) + SPELLS.length) % SPELLS.length; hold = 0; onSelect?.(selected); };
+  const select = (i) => { const next = ((i % SPELLS.length) + SPELLS.length) % SPELLS.length; if (next !== selected && SPELLS[selected].key === 'wind') cancelPress(); if (time && time.phase !== 'idle' && next !== selected) time.end(); if (channel) { channel = false; blast.cancel(); } if (tether) { tether = false; hole.release(); } if (leash) { leash = false; twister.release(); } if (moon) { moon = false; gather.release(); } if (noon) { noon = false; zenith.release(); } cleave?.cancel(); if (giant?.busy && giant.phase !== 'after') giant.clear(); selected = next; hold = 0; onSelect?.(selected); };
   if (dom) {
-    dom.addEventListener('mousedown', (e) => { if (e.button === 0 && document.pointerLockElement === dom) down = true; });
-    addEventListener('mouseup', (e) => { if (e.button === 0) down = false; });
+    dom.addEventListener('mousedown', (e) => { if (e.button === 0 && document.pointerLockElement === dom && (canCast?.() ?? true)) setPressed('mouse', true); });
+    addEventListener('mouseup', (e) => { if (e.button === 0) setPressed('mouse', false); });
+    document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement !== dom) setPressed('mouse', false, true); });
     addEventListener('keydown', (e) => { const n = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0', 'Minus', 'Equal'].indexOf(e.code); if (n >= 0 && n < SPELLS.length) select(n); });
     dom.addEventListener('wheel', (e) => select(selected + Math.sign(e.deltaY)));
   }
@@ -99,25 +103,45 @@ export function createSpells({ world, air, fx, fire, staff, beam, ruin, blast, h
   }
 
   // --- wind ---
-  function throwWind(charge) {
-    heard?.('windThrow', { charge });
+  function setPressed(source, value, cancel = false) {
+    const wasDown = down;
+    if (value) pressed.add(source); else pressed.delete(source);
+    down = pressed.size > 0;
+    if (down === wasDown || SPELLS[selected].key !== 'wind') return;
+    if (down) {
+      windAge = 0;
+      if (windMode === 'click') windTap = true;
+    } else if (cancel) cancelWind();
+    else {
+      if (windMode === 'mixed' && windAge !== null && windAge < WIND_HOLD) windTap = true;
+      windAge = null; windNext = 0; windTrees = null;
+    }
+  }
+  function cancelWind() {
+    windAge = null; windTap = false; windNext = 0; windTrees = null;
+    if (cast.pour === 'wind') { cast.pour = null; heard?.('windStop'); }
+  }
+  function cancelPress() { pressed.clear(); down = false; cancelWind(); }
+  function throwWind(charge, stream = null) {
+    if (!stream) { heard?.('windThrow', { charge }); kick = 0.5 + 0.5 * charge; cooldown = 0.3; }
     flat.set(dir.x, 0, dir.z).normalize();
-    gusts.push({ x: walker.feet.x + flat.x * 1.5, z: walker.feet.z + flat.z * 1.5, dx: flat.x, dz: flat.z, t: 0, life: 1.1 + 0.8 * charge, wide: 4.5 + 4.5 * charge, speed: 22, hit: new Set() });
-    kick = 0.5 + 0.5 * charge; cooldown = 0.3;
-    for (let i = 0; i < 26; i++) fx.spawn({ kind: 5, x: tip.x + rnd(0.3), y: tip.y + rnd(0.3), z: tip.z + rnd(0.3), vx: dir.x * 26 + rnd(7), vy: dir.y * 26 + rnd(5), vz: dir.z * 26 + rnd(7), life: 0.22 + 0.15 * Math.random(), size: [0.012, 0.012], colour: [0.92, 1, 0.96], alpha: 0.5, rot: 30 + 30 * Math.random() });
+    gusts.push({ x: walker.feet.x + flat.x * 1.5, z: walker.feet.z + flat.z * 1.5, dx: flat.x, dz: flat.z, t: 0, life: stream ? 0.85 : 1.1, wide: 4.5 + 4.5 * charge, speed: 22, hit: stream ?? new Set(), density: stream ? 0.4 : 1 });
+    for (let i = 0; i < (stream ? 14 : 26); i++) fx.spawn({ kind: 5, x: tip.x + rnd(0.3), y: tip.y + rnd(0.3), z: tip.z + rnd(0.3), vx: dir.x * 26 + rnd(7), vy: dir.y * 26 + rnd(5), vz: dir.z * 26 + rnd(7), life: 0.22 + 0.15 * Math.random(), size: [0.012, 0.012], colour: [0.92, 1, 0.96], alpha: 0.5, rot: 30 + 30 * Math.random() });
   }
 
   const api = {
     get selected() { return selected; }, select,
     get cast() { return cast; }, set hear(fn) { heard = fn; },
-    press() { down = true; }, release() { down = false; },
+    press() { setPressed('script', true); }, release() { setPressed('script', false); },
+    pad(value) { setPressed('pad', value === true, value === null); }, cancelPress,
+    set windMode(mode) { if (windMode !== mode) { cancelWind(); windMode = mode; } },
     /** Spells go this way and not the way the eye looks (a hand held up to a camera: hands.js); nothing gives the eye its say back. */
     aimAt(v) { aimed = v ? (aimed ?? new THREE.Vector3()).copy(v) : null; },
     /** And they leave from here, not from the staff's head (their own hand: hands.js). */
     from(v) { origin = v ? (origin ?? new THREE.Vector3()).copy(v) : null; },
     get busy() { return bolts.length + gusts.length; },
     /** Whatever is being cast or is in the air comes to nothing (the world is being put back). */
-    reset() { bolts.length = 0; gusts.length = 0; if (channel) { channel = false; blast.cancel(); } if (tether) { tether = false; hole.release(); } if (leash) { leash = false; twister.release(); } moon = false; gather?.clear(); noon = false; zenith?.clear(); cleave?.clear(); giant?.clear(); down = false; hold = 0; cooldown = 0.4; flash.power = 0; shock.power = 0; },
+    reset() { bolts.length = 0; gusts.length = 0; if (channel) { channel = false; blast.cancel(); } if (tether) { tether = false; hole.release(); } if (leash) { leash = false; twister.release(); } moon = false; gather?.clear(); noon = false; zenith?.clear(); cleave?.clear(); giant?.clear(); cancelPress(); hold = 0; cooldown = 0.4; flash.power = 0; shock.power = 0; },
     /** How bright the last burst still is to the eye, 0 to 1. */
     get glare() { return flash.power * flash.power * Math.max(0, 1 - Math.hypot(flash.x - camera.position.x, flash.z - camera.position.z) / 50); },
     blast, hole, twister, cleave, giant, gather, zenith,
@@ -132,7 +156,7 @@ export function createSpells({ world, air, fx, fire, staff, beam, ruin, blast, h
       const block = ruin ? ruin.ray(camera.position, dir, hit.dist) : null;
       if (block !== null) { hit.point.copy(camera.position).addScaledVector(dir, block); hit.dist = block; hit.ground = hit.water = hit.none = false; hit.tree = null; }
       cooldown = Math.max(0, cooldown - dt);
-      let power = 1, circle = 0, seal = 0, target = null;
+      let power = 1, circle = 0, seal = 0, target = null, windBlowing = false;
       if (down && cooldown <= 0) hold += dt;
       const charge = Math.min(1, Math.max(0, (hold - 0.25) / 1.1));
 
@@ -234,20 +258,31 @@ export function createSpells({ world, air, fx, fire, staff, beam, ruin, blast, h
         } else if (channel) { channel = false; blast.cancel(); }
         if (blast.charge > 0) { power = 2.4 + 0.4 * Math.sin(U.uNow.value * 18); circle = 0.4 + 0.6 * blast.charge; target = blast.centre; seal = blast.charge; U.uSeal.value.z = 4 + 8 * blast.charge; }
         hold = 0;
-      } else if (!spell.pour) {
+      } else if (spell.key === 'wind') {
+        if (windTap) { windTap = false; if (cooldown <= 0) throwWind(0); }
+        if (windAge !== null && windMode !== 'click') {
+          windAge += realDt;
+          windBlowing = windAge >= WIND_HOLD && cooldown <= 0;
+          if (windBlowing) {
+            const strength = Math.min(1, (windAge - WIND_HOLD) / 1.1);
+            power = 1.6 + strength; circle = 0.55 + 0.45 * strength;
+            windNext -= dt;
+            if (dt > 0 && windNext <= 0) {
+              throwWind(strength, windTrees ??= new Set());
+              windNext += WIND_STEP;
+            }
+          }
+        }
+        hold = 0;
+      } else if (spell.key === 'fire') {
         // gathered while the button is held, and thrown when it is let go
         if (down && cooldown <= 0) {
           power = 1.3 + 1.7 * charge; circle = 0.35 + 0.65 * charge;
-          if (spell.key === 'fire') {
-            const n = (24 + 50 * charge) * dt;
-            for (let q = Math.floor(n) + (Math.random() < n % 1 ? 1 : 0); q > 0; q--) fx.spawn({ kind: 0, x: tip.x + rnd(0.05), y: tip.y - 0.03, z: tip.z + rnd(0.05), vx: rnd(0.12), vy: 0.2 + 0.3 * Math.random(), vz: rnd(0.12), life: 0.2 + 0.18 * Math.random(), size: [0.022 + 0.04 * charge, 0.04 + 0.055 * charge], colour: [1, 1, 1], alpha: 0.9 });
-            if (hit.ground && !hit.water) { seal = 0.5 + 0.5 * charge; target = hit.point; U.uSeal.value.z = 1.5 + 3.4 * charge; }
-          } else {
-            const n = 40 * dt * (0.4 + charge);
-            for (let q = Math.floor(n) + (Math.random() < n % 1 ? 1 : 0); q > 0; q--) { const a = Math.random() * 6.283, r = 0.05 + 0.05 * Math.random(); fx.spawn({ kind: 5, x: tip.x + Math.cos(a) * r, y: tip.y + rnd(0.05), z: tip.z + Math.sin(a) * r, vx: -Math.sin(a) * 0.5, vy: rnd(0.1), vz: Math.cos(a) * 0.5, life: 0.3, size: [0.004, 0.004], colour: [0.9, 1, 0.95], alpha: 0.5 }); }
-          }
+          const n = (24 + 50 * charge) * dt;
+          for (let q = Math.floor(n) + (Math.random() < n % 1 ? 1 : 0); q > 0; q--) fx.spawn({ kind: 0, x: tip.x + rnd(0.05), y: tip.y - 0.03, z: tip.z + rnd(0.05), vx: rnd(0.12), vy: 0.2 + 0.3 * Math.random(), vz: rnd(0.12), life: 0.2 + 0.18 * Math.random(), size: [0.022 + 0.04 * charge, 0.04 + 0.055 * charge], colour: [1, 1, 1], alpha: 0.9 });
+          if (hit.ground && !hit.water) { seal = 0.5 + 0.5 * charge; target = hit.point; U.uSeal.value.z = 1.5 + 3.4 * charge; }
         } else if (hold > 0) {
-          if (spell.key === 'fire') throwFire(charge, hit); else throwWind(charge);
+          throwFire(charge, hit);
           hold = 0;
         }
       } else if (down) {
@@ -331,8 +366,8 @@ export function createSpells({ world, air, fx, fire, staff, beam, ruin, blast, h
         hold += 0;
       } else hold = 0;
 
-      cast.key = spell.key; cast.holding = (spell.key === 'fire' || spell.key === 'wind') && down && cooldown <= 0; cast.charge = cast.holding ? charge : 0;
-      cast.pour = spell.pour && down ? spell.key : null; cast.target = cast.pour && target ? target : null;
+      cast.key = spell.key; cast.holding = spell.key === 'fire' && down && cooldown <= 0; cast.charge = cast.holding ? charge : 0;
+      cast.pour = windBlowing || (spell.pour && down) ? spell.key : null; cast.target = cast.pour && target ? target : null;
       cast.spread = spell.key === 'frost' ? 1.2 + 4.3 * (1 - Math.exp(-hold * 0.55)) : 1.4 + 4.4 * (1 - Math.exp(-hold * 0.5));
       cast.water = Boolean(cast.target) && world.ground(target.x, target.z) < world.water;
 
@@ -358,12 +393,12 @@ export function createSpells({ world, air, fx, fire, staff, beam, ruin, blast, h
         g.t += dt; g.x += g.dx * g.speed * dt; g.z += g.dz * g.speed * dt;
         const u = Math.min(1, g.t / g.life), fade = Math.min(1, g.t / 0.12) * (1 - Math.max(0, (u - 0.55) / 0.45) ** 2), y = world.ground(g.x, g.z);
         // lines of moving air, and what it tears loose: blades of grass, petals
-        const n = 150 * dt * (0.3 + 0.7 * fade) * (g.wide / 4.5);
+        const n = 150 * dt * (0.3 + 0.7 * fade) * (g.wide / 4.5) * g.density;
         for (let q = Math.floor(n) + (Math.random() < n % 1 ? 1 : 0); q > 0; q--) { const s = rnd(g.wide), back = 9 * Math.random(), up = Math.random(); fx.spawn({ kind: 5, x: g.x - g.dz * s - g.dx * back, y: y + 0.25 + 3.2 * up * up, z: g.z + g.dx * s - g.dz * back, vx: g.dx * g.speed * 1.15, vy: rnd(1.2), vz: g.dz * g.speed * 1.15, life: 0.35 + 0.3 * Math.random(), size: [0.03, 0.03], colour: [0.94, 1, 0.97], alpha: 0.5, rot: 55 + 70 * Math.random() }); }
         // (and the dust and pollen it lifts off the meadow)
-        const n3 = 34 * dt * fade;
+        const n3 = 34 * dt * fade * g.density;
         for (let q = Math.floor(n3) + (Math.random() < n3 % 1 ? 1 : 0); q > 0; q--) { const s = rnd(g.wide); fx.spawn({ kind: 2, x: g.x - g.dz * s, y: y + 0.3 + 0.5 * Math.random(), z: g.z + g.dx * s, vx: g.dx * 11 + rnd(1.5), vy: 0.6 + Math.random(), vz: g.dz * 11 + rnd(1.5), life: 0.9 + 0.7 * Math.random(), size: [0.35, 1.7], colour: [0.97, 0.98, 0.9], alpha: 0.13, drag: 1.4 }); }
-        const n2 = 90 * dt * world.grassAt(g.x, g.z);
+        const n2 = 90 * dt * world.grassAt(g.x, g.z) * g.density;
         for (let q = Math.floor(n2) + (Math.random() < n2 % 1 ? 1 : 0); q > 0; q--) { const s = rnd(g.wide * 0.8), petal = Math.random() < 0.25; fx.spawn({ kind: 4, x: g.x - g.dz * s, y: y + 0.25, z: g.z + g.dx * s, vx: g.dx * (9 + 9 * Math.random()) + rnd(2), vy: 2 + 4 * Math.random(), vz: g.dz * (9 + 9 * Math.random()) + rnd(2), life: 1.2 + Math.random(), size: [petal ? 0.045 : 0.07, petal ? 0.045 : 0.07], colour: petal ? [[0.9, 0.2, 0.12], [0.2, 0.35, 0.9], [1, 0.95, 0.85], [0.95, 0.75, 0.1]][Math.floor(Math.random() * 4)] : [0.3, 0.62, 0.12], grav: -5, drag: 0.9, rot: Math.random() * 6.283, spin: rnd(9) }); }
         // it strips leaves off the trees it passes, and drives fire on ahead of it
         for (let t = 1; t < world.trees.length; t++) {

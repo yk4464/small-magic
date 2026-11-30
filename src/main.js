@@ -269,7 +269,7 @@ fitting.push(() => time.resize(innerHeight * renderer.getPixelRatio()));
 const cutTip = document.getElementById('cut-tip');
 const giant = staff && !duelling && COLOSSUS ? createGiant({ air, world, ruin, fx, scene, wizards, heard: (what, o) => sound?.cue(what, o) }) : null;
 const cleave = staff && !duelling ? createCleave({ air, world, ruin, fx, scene, camera, heard: (what, o) => sound?.cue(what, o) }) : null;
-const spells = staff && !duelling ? createSpells({ world, air, fx, fire, staff, beam, ruin, blast, hole, twister, time, cleave, giant, gather, zenith, camera, walker, dom: renderer.domElement, onSelect: (i) => { spellsBar.select(i); if (SPELLS[i]?.key === 'gather') hymn?.ready(); if (SPELLS[i]?.key === 'zenith') anthem?.ready(); } }) : null;
+const spells = staff && !duelling ? createSpells({ world, air, fx, fire, staff, beam, ruin, blast, hole, twister, time, cleave, giant, gather, zenith, camera, walker, dom: renderer.domElement, canCast: () => begun && !paused && !deaf, onSelect: (i) => { spellsBar.select(i); if (SPELLS[i]?.key === 'gather') hymn?.ready(); if (SPELLS[i]?.key === 'zenith') anthem?.ready(); } }) : null;
 spellsBar.select(spells?.selected ?? 0);
 fitting.push(() => post.resize());
 lap('staff');
@@ -368,7 +368,10 @@ function tick(dt) {
   if (deaf) { inp.move.x = inp.move.y = 0; inp.look.x = inp.look.y = 0; inp.jump = inp.jumpHeld = false; inp.sprint = false; inp.cast = null; inp.spell = 0; inp.zoom = 0; inp.duel = null; inp.view = false; }
   if (inp.view && me) third = !third;
   duel?.shape(inp);
-  if (inp.cast !== null && spells) { if (inp.cast !== padCast) { padCast = inp.cast; if (padCast) spells.press(); else spells.release(); } if (inp.spell) spells.select(spells.selected + inp.spell); }
+  if (spells) {
+    if (inp.spell) spells.select(spells.selected + inp.spell);
+    if ((inp.cast === true) !== padCast) { padCast = inp.cast === true; spells.pad(inp.cast ?? null); }
+  }
   if (inp.any) sound?.wake();
   if (inp.reset && !deaf) resetMeadow();
   if (resetTip && !resetTip.hidden) resetTip.style.setProperty('--g', inp.resetHold ?? 0);
@@ -585,7 +588,7 @@ if (!capture) {
     if (!begun || testing || v === paused || (v && net?.playing)) return;
     paused = v;
     if (menu) { menuUp = v; sound?.dull(v); if (v) page('pause'); else shut(); } else pauseEl.hidden = !v;
-    if (v) { spells?.release(); padCast = false; }
+    if (v) { spells?.cancelPress(); padCast = false; }
     run();
   };
   // The title: the meadow alive behind the menu, the two wizards standing in the ring, the eye going slowly by.
@@ -625,16 +628,19 @@ if (!capture) {
   // (what is kept from one visit to the next)
   // (`volume`: how loud all of it is, 0 to 1 along its slider, 1 as made. `mouse`: how fast the mouse turns the view,
   // as a part of how it was made, 1 as made)
-  const AS_MADE = { sound: true, music: true, piece: 'achaidh', menu: 'paper', behind: true, look: 2, pad: 'auto', volume: 1, mouse: 1, quality: 'auto', fps: false };
+  const AS_MADE = { sound: true, music: true, piece: 'achaidh', menu: 'paper', behind: true, look: 2, pad: 'auto', volume: 1, mouse: 1, quality: 'auto', fps: false, wind: 'mixed' };
   const SET = { ...AS_MADE };
   // The mouse's slider: from a tenth of how it was made to three times it, in steps that are finer below it (a
   // mouse that counts many dots to the inch wants far less; few want more). As made stands near its middle.
   const MOUSE = [...Array.from({ length: 19 }, (_, i) => 10 + 5 * i), ...Array.from({ length: 20 }, (_, i) => 110 + 10 * i)];
   const mouseAt = () => { let best = 0; MOUSE.forEach((v, i) => { if (Math.abs(v - SET.mouse * 100) < Math.abs(MOUSE[best] - SET.mouse * 100)) best = i; }); return best; };
   const MENUS = [['paper', '翻纸声'], ['clicks', '轻按声'], ['balafon', '木琴声'], ['off', '关闭']];
+  const WINDS = [['mixed', '混合'], ['click', '单击'], ['hold', '长按']];
+  const windAt = () => WINDS.findIndex(([k]) => k === SET.wind);
   try { Object.assign(SET, JSON.parse(localStorage.getItem('small-magic.settings') ?? '{}')); } catch { /* nothing kept */ }
   if (!(SET.volume >= 0 && SET.volume <= 1)) SET.volume = 1;
   if (!(SET.mouse >= 0.1 && SET.mouse <= 3)) SET.mouse = 1;
+  if (windAt() < 0) SET.wind = AS_MADE.wind;
   const LOOK = [0.6, 0.8, 1, 1.3, 1.7], LOOKS = ['很慢', '较慢', '默认', '较快', '很快'], look0 = input.sensitivity;
   let qualityWas = null;
   const settle = () => {
@@ -653,6 +659,7 @@ if (!capture) {
     if (anthem) { anthem.off = !SET.music; anthem.master = loud; }
     third = Boolean(SET.behind) && Boolean(me) && !q.has('first');
     input.sensitivity = look0 * (LOOK[SET.look] ?? 1) * SET.mouse; input.padLook = LOOK[SET.look] ?? 1;
+    if (spells) spells.windMode = SET.wind;
     try { localStorage.setItem('small-magic.settings', JSON.stringify(SET)); } catch { /* nowhere to keep it */ }
   };
   // (what only ?dev can change is as made for everyone else, whatever was kept from a visit with ?dev)
@@ -708,6 +715,7 @@ if (!capture) {
         { do: 'mouse', text: '鼠标灵敏度', slide: mouseAt() / (MOUSE.length - 1), home: MOUSE.indexOf(100) / (MOUSE.length - 1), value: `${MOUSE[mouseAt()]}%` },
         dev && { do: 'look', text: '视角转动速度', value: LOOKS[SET.look] ?? LOOKS[2] },
         { do: 'padkind', text: '手柄按键样式', value: KINDS.find(([k]) => k === SET.pad)?.[1] ?? KINDS[0][1] },
+        { do: 'wind', text: '烈风施法', value: WINDS[windAt()][1] },
         { do: 'defaults', text: '恢复默认设置' },
         BACK,
       ],
@@ -727,7 +735,7 @@ if (!capture) {
   let warming = false, seekT = 0;
   const seek = document.getElementById('seek');
   const seekSay = (text, ms = 0) => { if (!seek) return; clearTimeout(seekT); seek.hidden = !text; seek.textContent = text ?? ''; seek.classList.toggle('here', ms > 0); if (ms) seekT = setTimeout(() => { seek.hidden = true; }, ms); };
-  const page = (to) => { document.body.classList.toggle('blurred', to !== 'main' && !net?.playing); document.body.classList.toggle('menued', begun); if (begun) { deaf = true; if (duel) duel.deaf = true; spells?.release(); } menu.show(to); told(); };
+  const page = (to) => { document.body.classList.toggle('blurred', to !== 'main' && !net?.playing); document.body.classList.toggle('menued', begun); if (begun) { deaf = true; if (duel) duel.deaf = true; spells?.cancelPress(); } menu.show(to); told(); };
   // (the menu taken off a game that goes on: the keys are the wizard's again, and nothing typed meanwhile is cast)
   const shut = () => { menu.hide(); document.body.classList.remove('blurred', 'menued'); deaf = false; input.hush = true; if (duel) { duel.deaf = false; duel.forget(); } told(); };
   // Out of a game, back to the title. (The sandbox is a different loading of the page: it is left by loading the other.)
@@ -766,6 +774,7 @@ if (!capture) {
       else if (act === 'view') { SET.behind = !SET.behind; settle(); menu.draw(); }
       else if (act === 'look') { SET.look = (SET.look + 1) % LOOK.length; settle(); menu.draw(); }
       else if (act === 'padkind') { const i = KINDS.findIndex(([k]) => k === SET.pad); SET.pad = KINDS[(i + 1) % KINDS.length][0]; settle(); showDevice(); menu.draw(); }
+      else if (act === 'wind') { SET.wind = WINDS[(windAt() + 1) % WINDS.length][0]; settle(); menu.draw(); }
       else if (act === 'back') { if (!begun && (net?.state.phase === 'waiting' || net?.state.phase === 'joining')) net.leave(); else page(begun ? 'pause' : 'main'); }
       else if (pages[act]) page(act);
     },
