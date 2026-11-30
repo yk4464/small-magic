@@ -17,27 +17,47 @@ const SETS = {
   // leaves: how many of the leaves; leafSize: how much bigger each is; leafShadow: whether they cast shadows;
   // shadow: the shadow map, points across; shadowEvery: it is made every so many frames;
   // grass: how many of the blades and flowers; grassWide: how much wider each blade.
-  high: { ratio: 1.5, scale: 1, samples: 4, leaves: 1, leafSize: 1, leafShadow: 1, shadow: 4096, shadowEvery: 1, grass: 1, grassWide: 1 },
-  medium: { ratio: 1, scale: 1, samples: 4, leaves: 0.45, leafSize: 1.3, leafShadow: 1, shadow: 2048, shadowEvery: 2, grass: 0.5, grassWide: 1.35 },
-  low: { ratio: 1, scale: 0.75, samples: 2, leaves: 0.3, leafSize: 1.5, leafShadow: 1, shadow: 1024, shadowEvery: 3, grass: 0.3, grassWide: 1.6 },
+  high: { distance: 6000, ratio: 1.5, scale: 1, samples: 4, leaves: 1, leafSize: 1, leafShadow: 1, shadow: 4096, shadowEvery: 1, grass: 1, grassWide: 1 },
+  medium: { distance: 6000, ratio: 1, scale: 1, samples: 4, leaves: 0.45, leafSize: 1.3, leafShadow: 1, shadow: 2048, shadowEvery: 2, grass: 0.5, grassWide: 1.35 },
+  low: { distance: 6000, ratio: 1, scale: 0.75, samples: 2, leaves: 0.3, leafSize: 1.5, leafShadow: 1, shadow: 1024, shadowEvery: 3, grass: 0.3, grassWide: 1.6 },
 };
 
 /** The measures, from most to least. */
 export const GRADES = ['high', 'medium', 'low'];
+export const GRAPHICS = {
+  distance: { text: '渲染距离', values: [300, 800, 1600, 6000], label: (n) => `${n} 米` },
+  scale: { text: '渲染比例', values: [0.5, 0.75, 1], label: (n) => `${Math.round(n * 100)}%` },
+  samples: { text: '抗锯齿', values: [0, 2, 4], label: (n) => n ? `${n}× MSAA` : '关闭' },
+  shadow: { text: '阴影分辨率', values: [1024, 2048, 4096], label: (n) => `${n}²` },
+  leaves: { text: '树叶密度', values: [0.3, 0.45, 1], label: (n) => `${Math.round(n * 100)}%` },
+  grass: { text: '草花密度', values: [0.3, 0.5, 1], label: (n) => `${Math.round(n * 100)}%` },
+};
+
+export function graphicsOf(saved) {
+  return Object.fromEntries(Object.entries(GRAPHICS).flatMap(([key, { values }]) => values.includes(saved?.[key]) ? [[key, saved[key]]] : []));
+}
+
 /** What a measure is made of. */
-export const gradeNamed = (name) => ({ name, ...(SETS[name] ?? SETS.high) });
+export function gradeNamed(name, graphics) {
+  const set = { name, ...(SETS[name] ?? SETS.high), ...graphics };
+  if (graphics?.leaves !== undefined) set.leafSize = GRADES.map((k) => SETS[k]).find((g) => g.leaves === set.leaves).leafSize;
+  if (graphics?.grass !== undefined) set.grassWide = GRADES.map((k) => SETS[k]).find((g) => g.grass === set.grass).grassWide;
+  return set;
+}
 
 /**
  * The measure to begin with. `q`: the address's parameters, which win; `wanted`: what Settings says (auto, or a
  * measure); `found`: what the game came to for itself on an earlier visit. `auto`: whether the game is to go on
  * finding it for itself.
  */
-export function qualityOf(q, wanted = 'auto', found = null) {
-  const asked = SETS[q.get('q')] ? q.get('q') : null, name = asked ?? (SETS[wanted] ? wanted : SETS[found] ? found : 'high');
-  const set = { ...gradeNamed(name), auto: !asked && !q.has('qv') && !SETS[wanted], fixed: Boolean(asked) || q.has('qv') };
+export function qualityOf(q, wanted = 'auto', found = null, graphics) {
+  const asked = GRADES.includes(q.get('q')) ? q.get('q') : null, preset = GRADES.includes(wanted);
+  const name = asked ?? (preset ? wanted : GRADES.includes(found) ? found : 'high');
+  const fixed = Boolean(asked) || q.has('qv');
+  const set = { ...gradeNamed(name, !fixed && preset ? graphicsOf(graphics) : null), auto: !fixed && !preset, fixed };
   for (const pair of (q.get('qv') ?? '').split(',')) {
     const [k, v] = pair.split(':');
-    if (k in SETS.high && v !== undefined && Number.isFinite(Number(v))) { set[k] = Number(v); set.name = `${name}*`; }
+    if (Object.hasOwn(SETS.high, k) && v !== undefined && Number.isFinite(Number(v))) { set[k] = Number(v); set.name = `${name}*`; }
   }
   return set;
 }

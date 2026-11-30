@@ -10,6 +10,7 @@ import { ball, block, knead, put, roll, sstep } from '../shape.js';
 import { AIR, GROUND, MAP, SUN, shadowed } from '../air.js';
 import { createGrass, createFlowers } from '../grass.js';
 import { createPaint, createDabs, createSolids } from '../paint.js';
+import { batchLeaves } from './leaves.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const TAU = Math.PI * 2, C = (hex) => new THREE.Color(hex);
@@ -318,7 +319,7 @@ export async function createWorld({ air, scene, say, turn, grade = null }) {
   const sky = new THREE.Mesh(new THREE.SphereGeometry(3000, 48, 24), new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, depthTest: false,
     uniforms: { uNow: U.uNow, uSun: U.uSun, uZenith: { value: C('#2f79e6') }, uHorizon: { value: C('#b9e2ff') }, uCloud: { value: C('#fffaf0').multiplyScalar(1.45) }, uCloudMid: { value: C('#f6e4ee') }, uCloudShade: { value: C('#9fb4ea') }, uEclipse: { value: new THREE.Vector4(0, 0, 0, 0.023) }, uBlow: { value: new THREE.Vector4(0, 1, 0, 0) }, uBlowK: { value: 0 } },
-    vertexShader: /* glsl */ `varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    vertexShader: /* glsl */ `varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position.z = gl_Position.w; }`,
     fragmentShader: /* glsl */ `
       varying vec3 vDir; uniform float uNow; uniform vec3 uSun; uniform vec4 uEclipse; uniform vec4 uBlow; uniform float uBlowK; uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uCloud; uniform vec3 uCloudMid; uniform vec3 uCloudShade;
       float h2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -840,8 +841,8 @@ export async function createWorld({ air, scene, say, turn, grade = null }) {
     group.add(ranges);
   }
 
-  const leaves = dabs.build();
-  group.add(solids.build(), leaves);
+  const leaves = batchLeaves(dabs.build(), air);
+  group.add(solids.build(), leaves.group);
   scene.add(group);
 
   // ============================================================================================================ the light
@@ -1256,10 +1257,12 @@ export async function createWorld({ air, scene, say, turn, grade = null }) {
      * and how fine the shadows are. It can be said again at any time.
      */
     less(g) {
-      leaves.userData.less(g.leaves); paint.leafGrow.value = g.leaves < 1 ? g.leafSize : 1; leaves.castShadow = Boolean(g.leafShadow);
+      paint.leafGrow.value = g.leaves < 1 ? g.leafSize : 1;
+      leaves.less(g.leaves, paint.leafGrow.value, Boolean(g.leafShadow));
       for (const l of lawns) l.userData.less(g.grass, g.grassWide);
       if (lamp.shadow.mapSize.x !== g.shadow) { lamp.shadow.mapSize.set(g.shadow, g.shadow); lamp.shadow.map?.dispose(); lamp.shadow.map = null; }
     },
+    prepareRender: leaves.prepare,
     warm(on) {
       if (on && !world_.speck) {
         const g = new THREE.BufferGeometry();

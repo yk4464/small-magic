@@ -17,7 +17,7 @@ import { createAir, SUN } from './air.js';
 import { createWorld } from './meadow/world.js';
 import { createStaff } from './staff.js';
 import { createPage } from './page.js';
-import { GRADES, gradeNamed, qualityOf } from './quality.js';
+import { GRADES, GRAPHICS, gradeNamed, graphicsOf, qualityOf } from './quality.js';
 import { Walker } from './player.js';
 import { Input } from './input.js';
 import { createFx } from './fx.js';
@@ -49,7 +49,7 @@ const GRADE_NAMES = { auto: '自动', high: '高', medium: '中', low: '低' };
 const gradeName = (name) => name.endsWith('*') ? `${GRADE_NAMES[name.slice(0, -1)]}（自定义）` : GRADE_NAMES[name];
 // (how much of the meadow this machine is given: quality.js)
 // (what Settings says of it, and what the game came to for itself last time, are read before anything is made)
-const grade = (() => { let kept = {}, found = null; try { kept = JSON.parse(localStorage.getItem('small-magic.settings') ?? '{}'); found = localStorage.getItem('small-magic.grade'); } catch { /* nothing kept */ } return qualityOf(q, kept.quality ?? 'auto', found); })();
+const grade = (() => { let kept = {}, found = null; try { kept = JSON.parse(localStorage.getItem('small-magic.settings') ?? '{}') ?? {}; found = localStorage.getItem('small-magic.grade'); } catch { /* nothing kept */ } return qualityOf(q, kept.quality, found, kept.graphics); })();
 const capture = q.has('capture'), testing = q.has('patch-test');
 // ?dev: what is there for making the game, kept from players: the rule sets (a Rules page, the keys 5 to 0 and their name
 // under the round), the rival calmed or stilled with T, and Settings' menu sounds and looking about.
@@ -119,7 +119,7 @@ const scene = new THREE.Scene();
 lap('start');
 const air = createAir();
 const world = await createWorld({ air, renderer, scene, say, turn, grade });
-const camera = new THREE.PerspectiveCamera(world.fov, innerWidth / innerHeight, 0.12, world.far);
+const camera = new THREE.PerspectiveCamera(world.fov, innerWidth / innerHeight, 0.12, grade.distance);
 fitting.push(() => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
 // ?marks: a burnt patch and a frozen one by the start, to see that the ground takes what magic will write to it
 if (q.has('marks')) { world.mark(-5, 27, 4.5, 0, 1); world.mark(5.5, 26, 4.5, 1, 1); }
@@ -155,13 +155,16 @@ if (staff) {
 const input = new Input(renderer.domElement, { pads: !capture && !testing && !q.has('nopad') });
 const post = createPage(renderer, grade.samples);
 /** The measure of quality is changed, now: by Settings, or by the game finding its frames long. */
-function regrade(name) {
-  if (grade.name === name) return;
-  Object.assign(grade, gradeNamed(name));
-  renderer.setPixelRatio(capture ? 1 : Math.min(devicePixelRatio, grade.ratio) * grade.scale);
-  post.samples = grade.samples; world.less(grade);
+function regrade(name, graphics) {
+  const next = gradeNamed(name, graphics);
+  if (Object.keys(next).every((key) => next[key] === grade[key])) return;
+  const ratio = capture ? 1 : Math.min(devicePixelRatio, next.ratio) * next.scale;
+  if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
+  Object.assign(grade, next);
+  camera.far = grade.distance; post.samples = grade.samples; world.less(grade);
   renderer.shadowMap.autoUpdate = grade.shadowEvery <= 1; shadowIn = 0; renderer.shadowMap.needsUpdate = true;
   fitView();
+  if (ready && paused) drawFrame();
 }
 world.less(grade);
 // With Settings at `auto`, the measure is found by trying: the scene as it stands is drawn ten times at a measure,
@@ -175,6 +178,7 @@ const MOST = { high: 11.5, medium: 15 };
 function costNow() {
   const gl = renderer.getContext(), px = new Uint8Array(4);
   let least = Infinity;
+  world.prepareRender();
   for (let i = 0; i < 10; i++) {
     const t = performance.now();
     renderer.shadowMap.needsUpdate = true;
@@ -466,6 +470,11 @@ function tick(dt) {
   // (in stopped time the eye has all the time it wants to get used to a glare: the blaze over the whole view and the closing of the eye for fire ease off)
   post.heat = Math.min(1, fire.glare * 0.85 + (spells?.glare ?? 0) * 0.6) * (1 - 0.6 * time.on);
   if (grade.shadowEvery > 1 && --shadowIn <= 0) { shadowIn = grade.shadowEvery; renderer.shadowMap.needsUpdate = true; }
+  drawFrame();
+}
+
+function drawFrame() {
+  world.prepareRender();
   post.render(scene, camera, free || (third && me) || (giant?.view.k ?? 0) > 0.03 || (zenith?.view.k ?? 0) > 0.03 ? null : staff, SUN);
 }
 
@@ -625,7 +634,7 @@ if (!capture) {
   // (what is kept from one visit to the next)
   // (`volume`: how loud all of it is, 0 to 1 along its slider, 1 as made. `mouse`: how fast the mouse turns the view,
   // as a part of how it was made, 1 as made)
-  const AS_MADE = { sound: true, music: true, piece: 'achaidh', menu: 'paper', behind: true, look: 2, pad: 'auto', volume: 1, mouse: 1, quality: 'auto', fps: false };
+  const AS_MADE = { sound: true, music: true, piece: 'achaidh', menu: 'paper', behind: true, look: 2, pad: 'auto', volume: 1, mouse: 1, quality: 'auto', graphics: null, fps: false };
   const SET = { ...AS_MADE };
   // The mouse's slider: from a tenth of how it was made to three times it, in steps that are finer below it (a
   // mouse that counts many dots to the inch wants far less; few want more). As made stands near its middle.
@@ -633,6 +642,8 @@ if (!capture) {
   const mouseAt = () => { let best = 0; MOUSE.forEach((v, i) => { if (Math.abs(v - SET.mouse * 100) < Math.abs(MOUSE[best] - SET.mouse * 100)) best = i; }); return best; };
   const MENUS = [['paper', '翻纸声'], ['clicks', '轻按声'], ['balafon', '木琴声'], ['off', '关闭']];
   try { Object.assign(SET, JSON.parse(localStorage.getItem('small-magic.settings') ?? '{}')); } catch { /* nothing kept */ }
+  if (!GRADES.includes(SET.quality)) SET.quality = 'auto';
+  SET.graphics = graphicsOf(SET.graphics);
   if (!(SET.volume >= 0 && SET.volume <= 1)) SET.volume = 1;
   if (!(SET.mouse >= 0.1 && SET.mouse <= 3)) SET.mouse = 1;
   const LOOK = [0.6, 0.8, 1, 1.3, 1.7], LOOKS = ['很慢', '较慢', '默认', '较快', '很快'], look0 = input.sensitivity;
@@ -640,10 +651,10 @@ if (!capture) {
   const settle = () => {
     showFps(SET.fps);
     // (the measure of quality: what Settings says; at `auto` the game finds it for itself, and chosen afresh it begins again from all of it)
-    if (!grade.fixed && SET.quality !== qualityWas) {
+    if (!grade.fixed && GRADES.includes(SET.quality)) { qualityWas = SET.quality; grade.auto = false; regrade(SET.quality, SET.graphics); }
+    else if (!grade.fixed && SET.quality !== qualityWas) {
       const first = qualityWas === null; qualityWas = SET.quality;
-      if (GRADES.includes(SET.quality)) { grade.auto = false; regrade(SET.quality); }
-      else { grade.auto = true; if (!first) { regrade('high'); findGrade(); } auto.left = 600; auto.frames.length = 0; auto.slow = 0; }
+      grade.auto = true; if (!first) { regrade('high'); findGrade(); } auto.left = 600; auto.frames.length = 0; auto.slow = 0;
     }
     // (half way along its slider is about half as loud to the ear, which is a quarter of the signal)
     const loud = SET.volume * SET.volume;
@@ -663,6 +674,7 @@ if (!capture) {
   lab.music = music; lab.sound = sound;
   if (!testing) settle();
   const BACK = { do: 'back', text: '返回' };
+  const qualityLabel = () => grade.fixed ? gradeName(grade.name) : SET.quality === 'auto' ? `${gradeName('auto')}（${gradeName(grade.name)}）` : `${gradeName(SET.quality)}${Object.keys(SET.graphics ?? {}).length ? '（自定义）' : ''}`;
   const key = (k, what) => `<i>${k}</i><span>${what}</span>`;
   const pages = {
     main: () => ({
@@ -703,12 +715,21 @@ if (!capture) {
         music && { do: 'music', text: '音乐', value: SET.music ? '开启' : '关闭' },
         music && !begun && { do: 'piece', text: '曲目', value: music.pieces.find((p) => p.id === SET.piece)?.name ?? '', off: !SET.music || !SET.sound },
         { do: 'view', text: '视角', value: SET.behind ? '第三人称' : '第一人称' },
-        { do: 'quality', text: '画质', value: grade.fixed ? gradeName(grade.name) : GRADES.includes(SET.quality) ? gradeName(SET.quality) : `${gradeName('auto')}（${gradeName(grade.name)}）`, off: grade.fixed },
+        { do: 'graphics', text: '画质', value: qualityLabel() },
         { do: 'fps', text: '帧率', value: SET.fps ? '显示' : '隐藏' },
         { do: 'mouse', text: '鼠标灵敏度', slide: mouseAt() / (MOUSE.length - 1), home: MOUSE.indexOf(100) / (MOUSE.length - 1), value: `${MOUSE[mouseAt()]}%` },
         dev && { do: 'look', text: '视角转动速度', value: LOOKS[SET.look] ?? LOOKS[2] },
         { do: 'padkind', text: '手柄按键样式', value: KINDS.find(([k]) => k === SET.pad)?.[1] ?? KINDS[0][1] },
         { do: 'defaults', text: '恢复默认设置' },
+        BACK,
+      ],
+    }),
+    graphics: () => ({
+      title: '画质',
+      after: grade.fixed ? '<p class="small">当前画质由网址参数指定。</p>' : SET.quality === 'auto' ? '<p class="small">调整单项会以当前档位为基准，切换为手动设置。</p>' : '',
+      lines: [
+        { do: 'quality', text: '画质预设', value: qualityLabel(), off: grade.fixed },
+        ...Object.entries(GRAPHICS).map(([option, spec]) => ({ do: `graphic-${option}`, option, text: spec.text, value: spec.label(grade[option]), off: grade.fixed })),
         BACK,
       ],
     }),
@@ -742,7 +763,7 @@ if (!capture) {
   const menu = !testing ? createMenu({
     root: lobby, name: '<span class="logo">小小魔法</span>', under: duel ? '巫师对决' : '一片草原，十一种法术', pages,
     hear: (what, l) => { if (l?.do !== 'menus') sound?.cue('menu', { set: SET.menu, what: what === 'choose' && ['practise', 'friend', 'quick', 'sandbox'].includes(l?.do) ? 'start' : what }); },
-    act: (l) => {
+    act: (l, from) => {
       const act = l.do;
       if (act === 'resume') { dom.requestPointerLock?.()?.catch?.(() => {}); if (net?.playing) shut(); else setPaused(false); return; }
       if (act === 'leave') return leave();
@@ -755,7 +776,15 @@ if (!capture) {
       else if (act === 'pick') pickRules(l.rules);
       else if (act === 'sound') { SET.sound = !SET.sound; settle(); menu.draw(); }
       else if (act === 'fps') { SET.fps = !SET.fps; settle(); menu.draw(); }
-      else if (act === 'quality') { const all = ['auto', ...GRADES.slice().reverse()]; SET.quality = all[(all.indexOf(SET.quality) + 1) % all.length]; settle(); menu.draw(); }
+      else if (act === 'quality') { const all = ['auto', ...GRADES.slice().reverse()]; SET.quality = all[(all.indexOf(SET.quality) + 1) % all.length]; SET.graphics = null; settle(); menu.draw(); }
+      else if (l.option && Object.hasOwn(GRAPHICS, l.option)) {
+        const { option } = l, { values } = GRAPHICS[option];
+        const value = values[(values.indexOf(grade[option]) + 1) % values.length];
+        if (SET.quality === 'auto') SET.quality = grade.name;
+        SET.graphics ??= {};
+        if (value === gradeNamed(SET.quality)[option]) delete SET.graphics[option]; else SET.graphics[option] = value;
+        settle(); menu.draw();
+      }
       else if (act === 'music') { SET.music = !SET.music; settle(); menu.draw(); }
       else if (act === 'volume') { const v = Math.min(1, Math.max(0, Math.round((l.to !== undefined ? l.to : SET.volume + 0.05 * l.by) * 20) / 20)); if (v !== SET.volume) { SET.volume = v; settle(); menu.draw(); } }
       else if (act === 'mouse') { const n = MOUSE.length - 1, i = Math.min(n, Math.max(0, l.to !== undefined ? Math.round(l.to * n) : mouseAt() + l.by)); if (MOUSE[i] / 100 !== SET.mouse) { SET.mouse = MOUSE[i] / 100; settle(); menu.draw(); } }
@@ -766,7 +795,7 @@ if (!capture) {
       else if (act === 'view') { SET.behind = !SET.behind; settle(); menu.draw(); }
       else if (act === 'look') { SET.look = (SET.look + 1) % LOOK.length; settle(); menu.draw(); }
       else if (act === 'padkind') { const i = KINDS.findIndex(([k]) => k === SET.pad); SET.pad = KINDS[(i + 1) % KINDS.length][0]; settle(); showDevice(); menu.draw(); }
-      else if (act === 'back') { if (!begun && (net?.state.phase === 'waiting' || net?.state.phase === 'joining')) net.leave(); else page(begun ? 'pause' : 'main'); }
+      else if (act === 'back') { if (from === 'graphics') page('settings'); else if (!begun && (net?.state.phase === 'waiting' || net?.state.phase === 'joining')) net.leave(); else page(begun ? 'pause' : 'main'); }
       else if (pages[act]) page(act);
     },
   }) : null;
