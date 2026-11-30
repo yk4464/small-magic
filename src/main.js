@@ -136,7 +136,6 @@ const wizards = q.has('nowizard') ? null : await loadWizard({ air, world, scene 
 // (no wizard in this copy: then there is no duel, and it is the sandbox whole, with its spells and its buildings)
 if (duelling && !wizards) {
   duelling = false;
-  lack('当前版本缺少巫师模型，仅可游玩沙盒。获取方式见 MISSING_ASSETS.md');
   console.info('Duel: none, since public/people/wizard.glb is not here. MISSING_ASSETS.md in the repo says what he is and how to get him. The sandbox plays as it is.');
 }
 const other = wizards?.make() ?? null, me = wizards?.make() ?? null;
@@ -144,13 +143,15 @@ if (other) { const s = world.start; other.place(s.x + Math.sin(s.yaw) * 7, s.z +
 const drill = other && !q.has('still') && !duelling ? rehearse(other, world) : null;
 if (me) me.body.visible = false;
 let third = !q.has('first');
+const followOffset = new THREE.Vector3();
 // (what the spell in hand is doing, as the staff is told it: your own wizard is told the same)
 const spellNow = { colour: '#58d8ff', power: 1, circle: 0, kick: 0 };
 if (staff) {
   const cast0 = staff.cast, tip0 = staff.tip;
   staff.cast = (colour, power, circle, kick, dt, sides) => { spellNow.colour = colour; spellNow.power = power; spellNow.circle = circle; spellNow.kick = kick; cast0(colour, power, circle, kick, dt, sides); };
   // (seen from behind, a spell leaves the staff he holds, not the one before the eye)
-  staff.tip = (eye, out) => (third && me ? me.held.heart(out) : tip0(eye, out));
+  // 没有模型时保留屏幕上的法杖，但施法起点不随镜头后移。
+  staff.tip = (eye, out) => third && me ? me.held.heart(out) : tip0(eye, out).sub(followOffset);
 }
 const input = new Input(renderer.domElement, { pads: !capture && !testing && !q.has('nopad') });
 const post = createPage(renderer, grade.samples);
@@ -240,7 +241,7 @@ scene.add(fx.group);
 // (They are raised before the fire is made: nothing grows through their paving, so nothing burns there.)
 say('正在搭建房屋');
 await turn();
-const ruin = q.has('noruin') || duelling ? null : await createRuin({ air, meadow: world, scene, fx, say, turn, slowCard: Number(q.get('slowcard')) || 1, share0: grade.name === 'low' ? 0.6 : grade.name === 'medium' ? 1 : 2, rung0: grade.name === 'low' ? 1 : 0 }).catch((e) => { console.warn('no buildings:', e); return null; });
+const ruin = q.has('noruin') || duelling ? null : await createRuin({ air, meadow: world, scene, fx, say: () => say('正在砌筑墙体'), turn, slowCard: Number(q.get('slowcard')) || 1, share0: grade.name === 'low' ? 0.6 : grade.name === 'medium' ? 1 : 2, rung0: grade.name === 'low' ? 1 : 0 }).catch((e) => { console.warn('no buildings:', e); return null; });
 if (ruin) world.blockers = (f) => { ruin.block(f); world.capBlock?.(f); };
 // (no WebGPU, or it failed: the meadow and the spells are all there, the buildings are not, and they are told why)
 else if (!q.has('noruin') && !duelling) lack('浏览器缺少 WebGPU 支持，建筑物无法加载');
@@ -366,7 +367,7 @@ function tick(dt) {
   air.uniforms.uNow.value += dt * pace - dt * back;
   const inp = input.read(dt);
   if (deaf) { inp.move.x = inp.move.y = 0; inp.look.x = inp.look.y = 0; inp.jump = inp.jumpHeld = false; inp.sprint = false; inp.cast = null; inp.spell = 0; inp.zoom = 0; inp.duel = null; inp.view = false; }
-  if (inp.view && me) third = !third;
+  if (inp.view) third = !third;
   duel?.shape(inp);
   if (inp.cast !== null && spells) { if (inp.cast !== padCast) { padCast = inp.cast; if (padCast) spells.press(); else spells.release(); } if (inp.spell) spells.select(spells.selected + inp.spell); }
   if (inp.any) sound?.wake();
@@ -398,18 +399,21 @@ function tick(dt) {
   if (free) { camera.position.copy(free.position); camera.lookAt(free.target); } else walker.look(camera);
   eyeAt.position.copy(walker.feet).setY(walker.feet.y + 1.66);
   // (from behind your own wizard: back along the way you look, a little over his right shoulder, never under the ground)
-  if (third && me && !free) {
+  followOffset.set(0, 0, 0);
+  if (third && !free) {
+    if (!me) followOffset.copy(camera.position);
     // (in a dash the eye is left behind a moment and comes after, so that he is seen to go)
     const keep = duel?.follow ?? (hop.since > 0.7 ? 0 : 6 + 39 * (hop.since / 0.7));
     if (keep > 0) camera.position.copy(anchor.lerp(camera.position, 1 - Math.exp(-dt * keep))); else anchor.copy(camera.position);
     camera.updateMatrixWorld(true);
     camera.position.addScaledVector(behind.setFromMatrixColumn(camera.matrixWorld, 2), 3.3).addScaledVector(behind.setFromMatrixColumn(camera.matrixWorld, 0), 0.62);
     camera.position.y = Math.max(camera.position.y + 0.22, world.ground(camera.position.x, camera.position.z) + 0.35);
-  }
+    if (!me) followOffset.sub(camera.position).negate();
+  } else if (!free) anchor.copy(camera.position);
   // (the giant: the eye is taken back and up behind him, so that he, they and what he strikes are all in it)
   // (and Zenith: back behind whoever hangs in the sky under their sun)
   const farView = giant && giant.view.k > 0 ? giant.view : zenith && zenith.view.k > 0 ? zenith.view : null, wide = !free && farView ? farView.k : 0;
-  if (wide > 0) { camera.updateMatrixWorld(true); wideQ.setFromRotationMatrix(wideM.lookAt(farView.eye, farView.target, camera.up)); camera.position.lerp(farView.eye, wide); camera.quaternion.slerp(wideQ, wide); }
+  if (wide > 0) { camera.updateMatrixWorld(true); wideQ.setFromRotationMatrix(wideM.lookAt(farView.eye, farView.target, camera.up)); camera.position.lerp(farView.eye, wide); camera.quaternion.slerp(wideQ, wide); followOffset.multiplyScalar(1 - wide); }
   // (and shakes the eye)
   if (blast.shake + hole.shake + twister.shake + (gather?.shake ?? 0) + (zenith?.shake ?? 0) + (duel?.shake ?? 0) + (cleave?.shake ?? 0) + (giant?.shake ?? 0) > 0.002) { const s = blast.shake + hole.shake + (gather?.shake ?? 0) + (zenith?.shake ?? 0) + twister.shake * 0.5 + (duel?.shake ?? 0) + (cleave?.shake ?? 0) * 0.8 + (giant?.shake ?? 0) * 0.6; shaking += dt; camera.rotateX(Math.sin(shaking * 61) * Math.sin(shaking * 37 + 1) * 0.03 * s); camera.rotateY(Math.sin(shaking * 53 + 2) * Math.sin(shaking * 29) * 0.03 * s); camera.rotateZ(Math.sin(shaking * 47 + 4) * 0.018 * s); }
   // (and the Cleave's blows)
@@ -651,7 +655,6 @@ if (!capture) {
     if (music) { music.quiet = !SET.sound; music.off = !SET.music; music.piece = SET.piece; music.master = loud; }
     if (hymn) { hymn.off = !SET.music; hymn.master = loud; }
     if (anthem) { anthem.off = !SET.music; anthem.master = loud; }
-    third = Boolean(SET.behind) && Boolean(me) && !q.has('first');
     input.sensitivity = look0 * (LOOK[SET.look] ?? 1) * SET.mouse; input.padLook = LOOK[SET.look] ?? 1;
     try { localStorage.setItem('small-magic.settings', JSON.stringify(SET)); } catch { /* nowhere to keep it */ }
   };
@@ -661,7 +664,7 @@ if (!capture) {
   const music = !testing && !q.has('nosound') && !q.has('nomusic') ? createMusic() : null;
   if (music) { for (const what of ['pointerdown', 'keydown']) addEventListener(what, () => music.wake()); onQuiet = (v) => { SET.sound = !v; music.quiet = v; }; }
   lab.music = music; lab.sound = sound;
-  if (!testing) settle();
+  if (!testing) { third = Boolean(SET.behind) && !q.has('first'); settle(); }
   const BACK = { do: 'back', text: '返回' };
   const key = (k, what) => `<i>${k}</i><span>${what}</span>`;
   const pages = {
@@ -702,7 +705,7 @@ if (!capture) {
         dev && { do: 'menus', text: '菜单音效', value: MENUS.find(([k]) => k === SET.menu)?.[1] ?? MENUS[0][1], off: !SET.sound },
         music && { do: 'music', text: '音乐', value: SET.music ? '开启' : '关闭' },
         music && !begun && { do: 'piece', text: '曲目', value: music.pieces.find((p) => p.id === SET.piece)?.name ?? '', off: !SET.music || !SET.sound },
-        { do: 'view', text: '视角', value: SET.behind ? '第三人称' : '第一人称' },
+        { do: 'view', text: '视角', value: third ? '第三人称' : '第一人称', cycle: true },
         { do: 'quality', text: '画质', value: grade.fixed ? gradeName(grade.name) : GRADES.includes(SET.quality) ? gradeName(SET.quality) : `${gradeName('auto')}（${gradeName(grade.name)}）`, off: grade.fixed },
         { do: 'fps', text: '帧率', value: SET.fps ? '显示' : '隐藏' },
         { do: 'mouse', text: '鼠标灵敏度', slide: mouseAt() / (MOUSE.length - 1), home: MOUSE.indexOf(100) / (MOUSE.length - 1), value: `${MOUSE[mouseAt()]}%` },
@@ -760,10 +763,10 @@ if (!capture) {
       else if (act === 'volume') { const v = Math.min(1, Math.max(0, Math.round((l.to !== undefined ? l.to : SET.volume + 0.05 * l.by) * 20) / 20)); if (v !== SET.volume) { SET.volume = v; settle(); menu.draw(); } }
       else if (act === 'mouse') { const n = MOUSE.length - 1, i = Math.min(n, Math.max(0, l.to !== undefined ? Math.round(l.to * n) : mouseAt() + l.by)); if (MOUSE[i] / 100 !== SET.mouse) { SET.mouse = MOUSE[i] / 100; settle(); menu.draw(); } }
       // (all of Settings as it was made; what only ?dev shows is left as it is)
-      else if (act === 'defaults') { Object.assign(SET, AS_MADE, dev ? { menu: SET.menu, look: SET.look } : null); settle(); showDevice(); menu.draw(); }
+      else if (act === 'defaults') { Object.assign(SET, AS_MADE, dev ? { menu: SET.menu, look: SET.look } : null); third = SET.behind; settle(); showDevice(); menu.draw(); }
       else if (act === 'menus') { const i = MENUS.findIndex(([k]) => k === SET.menu); SET.menu = MENUS[(i + 1) % MENUS.length][0]; settle(); menu.draw(); setTimeout(() => sound?.cue('menu', { what: 'choose', set: SET.menu }), 260); }
       else if (act === 'piece') { const all = music.pieces, i = all.findIndex((p) => p.id === SET.piece); SET.piece = all[(i + 1) % all.length].id; settle(); menu.draw(); }
-      else if (act === 'view') { SET.behind = !SET.behind; settle(); menu.draw(); }
+      else if (act === 'view') { SET.behind = third = !third; settle(); menu.draw(); }
       else if (act === 'look') { SET.look = (SET.look + 1) % LOOK.length; settle(); menu.draw(); }
       else if (act === 'padkind') { const i = KINDS.findIndex(([k]) => k === SET.pad); SET.pad = KINDS[(i + 1) % KINDS.length][0]; settle(); showDevice(); menu.draw(); }
       else if (act === 'back') { if (!begun && (net?.state.phase === 'waiting' || net?.state.phase === 'joining')) net.leave(); else page(begun ? 'pause' : 'main'); }
@@ -835,7 +838,7 @@ if (!capture) {
     if (menu?.shown) { if (e.code === 'KeyP' && !e.repeat) { if (paused) setPaused(false); else if (net?.playing) shut(); } else if (menu.key(e)) e.preventDefault(); return; }
     // (P stops the game; against another player nothing can stop, and it only lets the mouse go and lays the menu over the fight)
     if (e.code === 'KeyP' && !e.repeat) { if (net?.playing) { document.exitPointerLock?.(); if (menu) page('pause'); } else setPaused(!paused); }
-    if (e.code === 'KeyV' && me) third = !third;
+    if (e.code === 'KeyV' && !e.repeat) third = !third;
     if (e.code === 'KeyR' && !e.repeat && spells && begun && !paused) resetMeadow();
     // (which rules: against the game's own rival, anyone's keys; against a player, the room's maker's)
     if (dev && duel && KEYS[e.code] && !e.repeat && (!net.playing || net.state.maker)) pickRules(KEYS[e.code]);
@@ -862,7 +865,7 @@ if (!capture) {
       // (and left or right moves a slider, a step at a time and then, held, quickly)
       const ax = pad?.axes[0] ?? 0, side = way ? 0 : down(14) || ax < -0.6 ? -1 : down(15) || ax > 0.6 ? 1 : 0;
       if (side !== was.side) { was.sideSince = 0; if (side) menu.key({ code: side < 0 ? 'ArrowLeft' : 'ArrowRight' }); }
-      else if (side) { was.sideSince += dt; if (was.sideSince > 0.36) { was.sideSince -= 0.07; menu.key({ code: side < 0 ? 'ArrowLeft' : 'ArrowRight' }); } }
+      else if (side) { was.sideSince += dt; if (was.sideSince > 0.36) { was.sideSince -= 0.07; menu.key({ code: side < 0 ? 'ArrowLeft' : 'ArrowRight', repeat: true }); } }
       was.side = side;
       if (south && !was.south) menu.key({ code: 'Enter' });
       else if (east && !was.east) menu.key({ code: 'Escape' });
