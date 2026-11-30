@@ -84,8 +84,9 @@ addEventListener('error', failed);
 addEventListener('unhandledrejection', failed);
 
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
-renderer.setPixelRatio(capture ? 1 : Math.min(devicePixelRatio, grade.ratio) * grade.scale);
-renderer.setSize(innerWidth, innerHeight);
+const pixelRatio = () => capture ? 1 : Math.min(devicePixelRatio, grade.ratio) * grade.scale;
+let fitW = innerWidth, fitH = innerHeight;
+renderer.setDrawingBufferSize(fitW, fitH, pixelRatio());
 renderer.autoClear = false;
 // A browser with its hardware acceleration off draws on the processor: a frame takes seconds, and loading minutes.
 // They are told what to change, at once, and nothing more is made. (?slow: go on all the same.)
@@ -106,14 +107,31 @@ let shadowIn = 0;
 document.getElementById('view').appendChild(renderer.domElement);
 // Listened for from the start, not once loaded: the page may go fullscreen while the world is still being made.
 const fitting = [];
-let fitW = 0, fitH = 0;
+let pausedRedraw = 0;
+function redrawStill() {
+  if (!ready || !paused || pausedRedraw) return;
+  // 改画布尺寸会清空上一帧；暂停只补画，不推进游戏状态。
+  pausedRedraw = requestAnimationFrame(() => {
+    pausedRedraw = 0;
+    if (paused && shown) drawFrame();
+  });
+}
 function fitView() {
+  const changed = fitW !== innerWidth || fitH !== innerHeight;
   fitW = innerWidth; fitH = innerHeight;
-  const now = renderer.getSize(new THREE.Vector2());
-  if (now.x !== innerWidth || now.y !== innerHeight) renderer.setSize(innerWidth, innerHeight);
+  const ratio = pixelRatio();
+  if (changed || renderer.getPixelRatio() !== ratio) renderer.setDrawingBufferSize(fitW, fitH, ratio);
   for (const fit of fitting) fit();
+  redrawStill();
 }
 addEventListener('resize', fitView);
+function watchDpr() {
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => {
+    watchDpr();
+    fitView();
+  }, { once: true });
+}
+watchDpr();
 
 const scene = new THREE.Scene();
 lap('start');
@@ -159,44 +177,57 @@ const post = createPage(renderer, grade.samples);
 function regrade(name, graphics) {
   const next = gradeNamed(name, graphics);
   if (Object.keys(next).every((key) => next[key] === grade[key])) return;
-  const ratio = capture ? 1 : Math.min(devicePixelRatio, next.ratio) * next.scale;
-  if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
   Object.assign(grade, next);
   camera.far = grade.distance; post.samples = grade.samples; world.less(grade);
   renderer.shadowMap.autoUpdate = grade.shadowEvery <= 1; shadowIn = 0; renderer.shadowMap.needsUpdate = true;
   fitView();
-  if (ready && paused) drawFrame();
 }
 world.less(grade);
-// With Settings at `auto`, the measure is found by trying: the scene as it stands is drawn ten times at a measure,
-// shadows and all, each drawing waited for until the card has done it (so that is what a frame costs, whatever rate
-// the screen keeps), and the quickest of the last eight is taken: a machine that has only just loaded has other
-// things to do, and its frames then are longer than they will be (on a fast card, twice as long: taken by their
-// average it was given less than it could draw). Over the most that measure may cost, the next down is tried (or
-// the lowest at once, if it is far over). It is done afresh each visit, from the most, so a machine is never left
-// with less than it can draw. Under a second on a slow machine, a tenth on a fast one.
+// 用显卡计时器而不是等待回调的时间，避免刷新率和系统负载影响选档。
 const MOST = { high: 11.5, medium: 15 };
-function costNow() {
-  const gl = renderer.getContext(), px = new Uint8Array(4);
-  let least = Infinity;
+async function costNow(gl, timer) {
+  const queries = [];
   world.prepareRender();
-  for (let i = 0; i < 10; i++) {
-    const t = performance.now();
-    renderer.shadowMap.needsUpdate = true;
-    post.render(scene, camera, null, SUN);
-    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    if (i >= 2) least = Math.min(least, performance.now() - t);
+  let least = Infinity;
+  try {
+    for (let i = 0; i < 4; i++) {
+      if (document.hidden || gl.isContextLost()) return Infinity;
+      const query = gl.createQuery();
+      if (!query) return Infinity;
+      queries.push(query);
+      renderer.shadowMap.needsUpdate = true;
+      gl.beginQuery(timer.TIME_ELAPSED_EXT, query);
+      post.render(scene, camera, null, SUN);
+      gl.endQuery(timer.TIME_ELAPSED_EXT);
+      if (!await gpuDone()) return Infinity;
+    }
+    if (gl.getParameter(timer.GPU_DISJOINT_EXT)) return Infinity;
+    for (let i = 1; i < queries.length; i++) {
+      const query = queries[i];
+      if (gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) least = Math.min(least, gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6);
+    }
+  } finally {
+    for (const query of queries) gl.deleteQuery(query);
   }
   return least;
 }
-function findGrade() {
-  if (!grade.auto || capture || testing || document.visibilityState !== 'visible') return false;
+async function findGrade() {
+  if (!grade.auto || capture || testing || document.visibilityState !== 'visible') return;
+  const key = 'EXT_disjoint_timer_query_webgl2';
+  if (!renderer.extensions.has(key)) return;
+  const gl = renderer.getContext(), timer = renderer.extensions.get(key);
+  if (gl.getParameter(timer.GPU_DISJOINT_EXT)) return;
   // (always from the most: what was kept from an earlier visit is only what is drawn until this has been done)
+  const previous = grade.name;
   regrade(GRADES[0]);
-  let c = costNow(), i = 0;
-  while (i < GRADES.length - 1 && c > MOST[GRADES[i]]) { i = c > MOST[GRADES[i]] * 2.6 ? GRADES.length - 1 : i + 1; regrade(GRADES[i]); if (i < GRADES.length - 1) c = costNow(); }
+  let c = await costNow(gl, timer), i = 0;
+  while (Number.isFinite(c) && i < GRADES.length - 1 && c > MOST[GRADES[i]]) {
+    i = c > MOST[GRADES[i]] * 2.6 ? GRADES.length - 1 : i + 1;
+    regrade(GRADES[i]);
+    if (i < GRADES.length - 1) c = await costNow(gl, timer);
+  }
+  if (!Number.isFinite(c)) { regrade(previous); return; }
   try { localStorage.setItem('small-magic.grade', grade.name); } catch { /* nowhere to keep it */ }
-  return true;
 }
 // What it chose is said once, small, under the spells, for four seconds as play first begins: only where it chose less
 // than all of it, and only with Settings at `auto` (who chose for themselves knows).
@@ -519,12 +550,15 @@ lap('shaders');
 // good deal the first time it draws a thing, after JavaScript has gone on, and that must not land after ready.
 function gpuDone() {
   const gl = renderer.getContext(), sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (!sync) return Promise.resolve(false);
+  const deadline = performance.now() + 1000;
   gl.flush();
   return new Promise((resolve) => {
     const poll = () => {
-      if (gl.clientWaitSync(sync, 0, 0) === gl.TIMEOUT_EXPIRED) return void setTimeout(poll, 4);
+      const status = gl.clientWaitSync(sync, 0, 0);
+      if (status === gl.TIMEOUT_EXPIRED && performance.now() < deadline) return void setTimeout(poll, 2);
       gl.deleteSync(sync);
-      resolve();
+      resolve(status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED);
     };
     poll();
   });
@@ -554,7 +588,7 @@ for (let i = 0; i < (capture ? 3 : 6); i++) {
 }
 world.warm?.(false);
 lap('first frames');
-findGrade();
+await findGrade();
 lap('its measure');
 
 let last = performance.now();
@@ -564,7 +598,11 @@ function run() {
   const going = shown && (begun || titled) && !paused && !capture;
   // (stopped with a menu over it, sound goes on: the menu has sounds of its own, and the world is turned down under it)
   if (sound && !capture) { if (going || (menuUp && shown)) sound.wake(); else sound.sleep(); }
-  renderer.setAnimationLoop(going ? () => { if (innerWidth !== fitW || innerHeight !== fitH) fitView(); const now = performance.now(); autoGrade(now - last); sayGrade(now); countFrame(now); tick((now - last) / 1000); last = now; } : null);
+  renderer.setAnimationLoop(going ? () => {
+    if (innerWidth !== fitW || innerHeight !== fitH || renderer.getPixelRatio() !== pixelRatio()) fitView();
+    const now = performance.now(), elapsed = now - last;
+    autoGrade(elapsed); sayGrade(now); countFrame(now); tick(elapsed / 1000); last = now;
+  } : null);
 }
 fitView();
 loaded = true;
@@ -671,7 +709,8 @@ if (!capture) {
     if (!grade.fixed && GRADES.includes(SET.quality)) { qualityWas = SET.quality; grade.auto = false; regrade(SET.quality, SET.graphics); }
     else if (!grade.fixed && SET.quality !== qualityWas) {
       const first = qualityWas === null; qualityWas = SET.quality;
-      grade.auto = true; if (!first) { regrade('high'); findGrade(); } auto.left = 600; auto.frames.length = 0; auto.slow = 0;
+      // 菜单里不连续重画测试帧，继续游戏时按真实帧间隔重新选择。
+      grade.auto = true; if (!first) regrade('high'); auto.left = 600; auto.frames.length = 0; auto.slow = 0;
     }
     // (half way along its slider is about half as loud to the ear, which is a quarter of the signal)
     const loud = SET.volume * SET.volume;
@@ -878,7 +917,7 @@ if (!capture) {
     draw(); told();
   };
   addEventListener('blur', () => setPaused(true));
-  document.addEventListener('visibilitychange', () => { shown = !document.hidden; if (music) music.hidden = document.hidden; if (document.hidden) setPaused(true); else run(); });
+  document.addEventListener('visibilitychange', () => { shown = !document.hidden; if (music) music.hidden = document.hidden; if (document.hidden) setPaused(true); else { redrawStill(); run(); } });
   document.addEventListener('pointerlockchange', () => {
     const now = document.pointerLockElement === dom;
     if (locked && !now && !byPad) setPaused(true);
@@ -945,7 +984,7 @@ if (!capture) {
   // (with a pad plugged in, they are told it can begin the game too)
   addEventListener('gamepadconnected', () => { if (!testing) begin.textContent = '点击或按任意手柄键开始'; });
   // Patch may ask for less to be drawn on a PC that struggles: it lowers the pixel ratio the page sees, so the view is fitted again
-  window.patch?.addEventListener?.('qualitychange', () => { renderer.setPixelRatio(Math.min(devicePixelRatio, grade.ratio) * grade.scale); fitView(); });
+  window.patch?.addEventListener?.('qualitychange', fitView);
   // ready: the bar is full, and they are asked to begin
   ready = true;
   bar?.style.setProperty('--p', 1);

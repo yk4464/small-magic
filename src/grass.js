@@ -16,16 +16,33 @@ const PLACE = /* glsl */ `
   vec2 gCell = seed.xy * uTile.x;
   vec2 gW = gCell + floor((cameraPosition.xz - gCell) / uTile.x + 0.5) * uTile.x;
   float gDist = distance(gW, cameraPosition.xz);
+  float gKeep = 1.0 - smoothstep(uFade.x, uFade.y, gDist + (seed.z - 0.5) * uFade.z);
+  gKeep *= smoothstep(uFade.w - 2.0, uFade.w + 2.0, gDist + (seed.w - 0.5) * 3.0);
+  // 高度和宽度都为零的实例不会覆盖像素，无需计算随风摆动和照明。
+  if (gKeep == 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   vec2 gUv = mapUv(gW);
-  float gY = texture2D(tHeight, gUv).r;
-  vec4 gKind = texture2D(tKind, gUv), gState = stateAt(gW);
+  vec4 gKind = texture2D(tKind, gUv);
+`;
+const GROUND_AT = /* glsl */ `
+  vec4 gHeight = texture2D(tHeight, gUv);
+  float gY = gHeight.r;
   // (what grows on a piece of land that was cut off and has gone on its way goes with it: world.cap)
   float gRide = texelFetch(tHeight, ivec2(clamp(gUv, 0.0, 0.9999) * vec2(textureSize(tHeight, 0))), 0).a;
   mat4 gRideM = mat4(1.0);
-  if (gRide > 0.5) { vec4 gWas = texture2D(tHeight, gUv); gY = gWas.r - gWas.g; gRideM = uRide[int(gRide + 0.5) - 1]; }
-  // (it thins out toward the edge of its tile, each blade at its own distance, so there is no line where grass stops)
-  float gKeep = 1.0 - smoothstep(uFade.x, uFade.y, gDist + (seed.z - 0.5) * uFade.z);
-  gKeep *= smoothstep(uFade.w - 2.0, uFade.w + 2.0, gDist + (seed.w - 0.5) * 3.0);
+  if (gRide > 0.5) { gY = gHeight.r - gHeight.g; gRideM = uRide[int(gRide + 0.5) - 1]; }
+`;
+// 包围球覆盖吹弯后的草叶和面向镜头的花瓣；搬动的地块不走这条路径。
+const OUTSIDE = /* glsl */ `
+  if (gRide <= 0.5) {
+    vec3 gEye = (modelViewMatrix * vec4(gW.x, gY, gW.y, 1.0)).xyz;
+    vec2 gScale = vec2(projectionMatrix[0][0], projectionMatrix[1][1]);
+    vec2 gOff = projectionMatrix[2].xy;
+    vec2 gEdge = abs(gEye.xy * gScale + gEye.z * gOff) + gEye.z;
+    vec2 gSlope = 1.0 + abs(gOff);
+    if (any(greaterThan(gEdge, gRadius * sqrt(gScale * gScale + gSlope * gSlope)))) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return;
+    }
+  }
 `;
 const LEAN = /* glsl */ `
   float gAng = seed.z * 18.85;
@@ -72,7 +89,11 @@ export function createGrass(air, { count, tile, segs, fade, size, seed }) {
   const m = shadowed(air, {
     side: THREE.DoubleSide, key: 'grass',
     vertexPars: 'attribute vec4 seed; uniform vec2 uTile; uniform vec4 uFade; uniform vec3 uSize; varying float vT; varying vec3 vTip; varying vec3 vRoot; varying vec3 vWorld; varying float vGust; varying vec3 vGlow; varying vec3 vSeal;',
-    vertex: PLACE + LEAN + /* glsl */ `
+    vertex: PLACE + /* glsl */ `
+  if (gKind.a <= 0.35) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }` + GROUND_AT + /* glsl */ `
+  float gStalk = uSize.y * (0.5 + 0.8 * seed.w * seed.w + 0.25 * seed.z);
+  // 含最大过生高度、噪声和偏移；LEAN 把水平弯曲限制在 1.5 倍高度内。
+  float gRadius = 0.05 + 2.1 * (gStalk * gKeep * 2.1 * 1.35) + uSize.x * 1.3 * (1.0 + gDist * uSize.z);` + OUTSIDE + '  vec4 gState = stateAt(gW);\n' + LEAN + /* glsl */ `
   float gGrow = smoothstep(0.35, 0.6, gKind.a) * (1.0 - 0.82 * gState.r) * (1.0 + 1.1 * gState.a);
   float gH = uSize.y * (0.5 + 0.8 * seed.w * seed.w + 0.25 * seed.z) * gGrow * gKeep * (0.75 + 0.6 * aNoise(gW * 0.06 + 9.0));
   float gWd = uSize.x * (0.7 + 0.6 * seed.z) * (1.0 + gDist * uSize.z) * step(0.001, gH);
@@ -141,11 +162,14 @@ const HEAD = /* glsl */ `
 /** Flowers: stems and heads, in the same tiling as the grass. */
 export function createFlowers(air, { count, tile, fade, seed }) {
   const s = seeds(count, seed), own = { uTile: { value: new THREE.Vector2(tile, 0) }, uFade: { value: new THREE.Vector4(...fade) } };
+  const FLOWER_AT = /* glsl */ `
+  vec4 gState = stateAt(gW);
+  float fThere = step(seed.w, min(1.0, gKind.b * 1.15 + gState.a * 1.6)) * gKind.a * gKeep * (1.0 - smoothstep(0.1, 0.5, gState.r + gState.b)) * (1.0 - 0.7 * gState.g);
+  if (fThere == 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }`;
   const FLOWER = /* glsl */ `
   // which flower grows here, and whether one does: kinds keep to their own drifts
   float fZone = aNoise(gW * 0.045 + 70.0), fPick = fract(seed.z * 7.13 + seed.w * 3.7);
   float fKind = fZone < 0.34 ? (fPick < 0.7 ? 0.0 : 3.0) : fZone < 0.52 ? (fPick < 0.75 ? 1.0 : 2.0) : fZone < 0.7 ? (fPick < 0.65 ? 2.0 : 4.0) : (fPick < 0.6 ? 3.0 : 1.0);
-  float fThere = step(seed.w, min(1.0, gKind.b * 1.15 + gState.a * 1.6)) * gKind.a * gKeep * (1.0 - smoothstep(0.1, 0.5, gState.r + gState.b)) * (1.0 - 0.7 * gState.g);
   float fTall = (fKind < 0.5 ? 0.46 : fKind < 1.5 ? 0.42 : fKind < 2.5 ? 0.34 : fKind < 3.5 ? 0.3 : 0.38) * (0.75 + 0.5 * seed.z) * fThere;
   vec3 fTop = vec3(gW.x, gY, gW.y); fTop.xz += gLean * 0.42 * fTall; fTop.y += fTall * (1.0 - 0.12 * gLL * gLL);
 `;
@@ -159,7 +183,7 @@ export function createFlowers(air, { count, tile, fade, seed }) {
   const stemM = shadowed(air, {
     side: THREE.DoubleSide, key: 'stem',
     vertexPars: common + 'varying vec3 vWorld; varying float vT;',
-    vertex: PLACE + LEAN + FLOWER + /* glsl */ `
+    vertex: PLACE + FLOWER_AT + GROUND_AT + '  float gRadius = 1.0;\n' + OUTSIDE + LEAN + FLOWER + /* glsl */ `
   vec2 fToEye = normalize(cameraPosition.xz - gW + 1e-4), fSq = vec2(-fToEye.y, fToEye.x);
   float fT = position.y;
   vec3 transformed = vec3(gW.x, gY - 0.02, gW.y);
@@ -179,7 +203,7 @@ export function createFlowers(air, { count, tile, fade, seed }) {
   const headM = shadowed(air, {
     side: THREE.DoubleSide, key: 'head', alphaToCoverage: true,
     vertexPars: common + 'uniform vec3 uPetal[5]; varying vec2 vC; flat varying vec3 vKind; varying vec3 vCol; varying vec3 vWorld;',
-    vertex: PLACE + LEAN + FLOWER + /* glsl */ `
+    vertex: PLACE + FLOWER_AT + GROUND_AT + '  float gRadius = 1.0;\n' + OUTSIDE + LEAN + FLOWER + /* glsl */ `
   vec3 transformed = (gRideM * vec4(fTop, 1.0)).xyz;
   float fSize = (fKind < 0.5 ? 0.085 : fKind < 1.5 ? 0.06 : fKind < 2.5 ? 0.055 : fKind < 3.5 ? 0.04 : 0.07) * (0.8 + 0.4 * seed.w) * step(0.001, fTall);
   vC = position.xy; vKind = vec3(fKind < 0.5 ? 4.0 : fKind < 1.5 ? 8.0 : fKind < 2.5 ? 13.0 : fKind < 3.5 ? 5.0 : 1.0, seed.z, fSize);

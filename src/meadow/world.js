@@ -317,7 +317,7 @@ export async function createWorld({ air, scene, say, turn, grade = null }) {
   say('正在绘制天空');
   await turn();
   const sky = new THREE.Mesh(new THREE.SphereGeometry(3000, 48, 24), new THREE.ShaderMaterial({
-    side: THREE.BackSide, depthWrite: false, depthTest: false,
+    side: THREE.BackSide, depthWrite: false,
     uniforms: { uNow: U.uNow, uSun: U.uSun, uZenith: { value: C('#2f79e6') }, uHorizon: { value: C('#b9e2ff') }, uCloud: { value: C('#fffaf0').multiplyScalar(1.45) }, uCloudMid: { value: C('#f6e4ee') }, uCloudShade: { value: C('#9fb4ea') }, uEclipse: { value: new THREE.Vector4(0, 0, 0, 0.023) }, uBlow: { value: new THREE.Vector4(0, 1, 0, 0) }, uBlowK: { value: 0 } },
     vertexShader: /* glsl */ `varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position.z = gl_Position.w; }`,
     fragmentShader: /* glsl */ `
@@ -345,7 +345,7 @@ export async function createWorld({ air, scene, say, turn, grade = null }) {
         col = mix(col, vec3(1.0, 0.93, 0.8), pow(toSun, 6.0) * 0.5 * (1.0 - uEclipse.y));
         col += vec3(1.0, 0.9, 0.7) * (pow(toSun, 900.0) * 30.0 + pow(toSun, 60.0) * 0.5) * (1.0 - uEclipse.y);
         // clouds, painted in three tones: lit where they face the sun, rose in their bodies, blue underneath
-        float c = cloud(d);
+        float c = d.y > 0.0 ? cloud(d) : 0.0;
         if (c > 0.0) {
           vec3 toS = normalize(uSun - d * dot(uSun, d));
           float c2 = cloud(normalize(d + toS * 0.045)), c3 = cloud(normalize(d - vec3(0.0, 0.05, 0.0)));
@@ -375,7 +375,8 @@ export async function createWorld({ air, scene, say, turn, grade = null }) {
       }`,
   }));
   sky.frustumCulled = false;
-  sky.renderOrder = -10;
+  // 天空只填充不透明物体没有覆盖的采样点，仍先于透明特效绘制。
+  sky.renderOrder = 100;
   group.add(sky);
 
   // ========================================================================================================= the ground

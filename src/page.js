@@ -70,7 +70,7 @@ export function createPage(renderer, samples = 4) {
         // A singularity. It has no light of its own: it is seen by what it does to the light from behind it, which is
         // bent round it (what is seen at an angle from it comes from nearer it, and close in, from its other side).
         // What stands nearer the eye than it does is left alone.
-        vec2 hd = (vUv - uHole.xy) * asp0; float hl = length(hd), hdep = textureLod(tDepth, vUv, 0.0).r, hback = uHole.w > 0.0 ? step(uHoleB.y, hdep) : 0.0, hworld = uHole.w > 0.0 ? step(0.011, hdep) : 0.0;
+        vec2 hd = (vUv - uHole.xy) * asp0; float hl = length(hd), hdep = uHole.w > 0.0 ? textureLod(tDepth, vUv, 0.0).r : 0.0, hback = uHole.w > 0.0 ? step(uHoleB.y, hdep) : 0.0, hworld = uHole.w > 0.0 ? step(0.011, hdep) : 0.0;
         // (what is nearer the eye than it is left alone, its own disc where that crosses in front of it too; and from there back the bending comes on by degrees, so that there is no seam)
         if (hworld > 0.5 && hl > uHoleB.x) {
           float fall = 1.0 - smoothstep(uHole.z * 1.5, uHole.z * 6.0, hl);
@@ -248,12 +248,12 @@ export function createPage(renderer, samples = 4) {
         // --- shafts of sun ---
         if (uSunUv.z > 0.0) {
           vec2 asp = vec2(uSize.x / uSize.y, 1.0), to = uSunUv.xy - vUv;
-          float acc = 0.0, j = hash(gl_FragCoord.xy);
+          float acc = 0.0, j = hash(gl_FragCoord.xy), ray = length(to * asp) * 3.2;
           for (int i = 0; i < 24; i++) {
             vec2 uv = vUv + to * ((float(i) + j) / 24.0);
             if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) continue;
             // (open sky, near the sun: light comes from there)
-            acc += step(0.9999999, textureLod(tDepth, uv, 0.0).r) * exp(-length((uv - uSunUv.xy) * asp) * 3.2);
+            acc += step(0.9999999, textureLod(tDepth, uv, 0.0).r) * exp(-ray * (1.0 - (float(i) + j) / 24.0));
           }
           c += uSunCol * (acc / 24.0) * uSunUv.z * 0.5;
         }
@@ -546,12 +546,22 @@ export function createPage(renderer, samples = 4) {
       camera.getWorldDirection(fwd);
       const facing = fwd.dot(sun);
       v.copy(camera.position).addScaledVector(sun, 1000).project(camera);
-      print.uniforms.uSunUv.value.set(v.x * 0.5 + 0.5, v.y * 0.5 + 0.5, facing > 0 ? Math.min(1, facing * 1.6) * sunDim : 0);
+      const u = print.uniforms;
+      u.uSunUv.value.set(v.x * 0.5 + 0.5, v.y * 0.5 + 0.5, facing > 0 ? Math.min(1, facing * 1.6) * sunDim : 0);
+      // 没有后处理读取场景深度时，不把多重采样深度复制到纹理。
+      const depth = u.uSunUv.value.z > 0 || u.uHole.value.w > 0 || u.uSear.value.w > 0 || u.uDust.value.w > 0 || u.uCutWorld.value.w > 0 || u.uCutStep.value.w > 0;
+      scene.resolveDepthBuffer = depth;
       renderer.setRenderTarget(scene);
       renderer.setClearColor(0x000000, 1);
       renderer.clear();
+      // 法杖画完后才复制最终深度并生成辉光的 mipmap。
+      if (hand) { scene.texture.generateMipmaps = false; scene.resolveDepthBuffer = false; }
       renderer.render(world, camera);
-      if (hand) renderer.render(hand.scene, hand.camera);
+      if (hand) {
+        scene.texture.generateMipmaps = true;
+        scene.resolveDepthBuffer = depth;
+        renderer.render(hand.scene, hand.camera);
+      }
       renderer.setRenderTarget(null);
       renderer.render(stage, flat);
     },
