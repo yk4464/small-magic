@@ -489,7 +489,7 @@ export function createTimeClock({ air, scene }) {
       else facing.set(dir.x / horizontal, 0, dir.z / horizontal);
       eye.copy(feet).y += 1.65;
       root.position.copy(feet).addScaledVector(facing, 86 - 30 * smoothstep(dir?.y ?? 0, 0.42, 0.97));
-      root.position.y += 52 + 52 * smoothstep(dir?.y ?? 0, 0.42, 0.98);
+      root.position.y += 64 + 52 * smoothstep(dir?.y ?? 0, 0.42, 0.98);
       root.lookAt(eye);
       root.rotateX(0.08);
       root.rotateY(-0.055);
