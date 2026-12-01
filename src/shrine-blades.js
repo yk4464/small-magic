@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { seedOf, TAU } from './arcane-vfx.js';
 import { SIGIL } from './sigil.js';
 
-const COUNT = 36, SIDES = 24;
+const COUNT = 40, SIDES = 22;
 const V = () => new THREE.Vector3();
 
 export function makeBlades(scene) {
@@ -21,8 +21,9 @@ export function makeBlades(scene) {
     return data;
   };
   const mid = attr('iMid', 3), edge = attr('iEdge', 3), lift = attr('iLift', 3), style = attr('iStyle', 4);
+  const uniforms = { tAir: { value: null }, uPixel: { value: new THREE.Vector2() } };
   const mesh = new THREE.Mesh(geometry, new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, uniforms,
     vertexShader: /* glsl */ `
       attribute vec3 iMid, iEdge, iLift; attribute vec4 iStyle;
       varying vec2 vBlade; flat varying vec4 vStyle; flat varying float vLayer;
@@ -31,37 +32,54 @@ export function makeBlades(scene) {
         float age = iStyle.x, seed = iStyle.z;
         vec3 tangent = normalize(iEdge);
         vec3 up = normalize(iLift);
-        vec3 normal = normalize(cross(tangent, up));
-        vec3 axis = position.z > 0.5 ? normal : up;
         float bend = curve * (0.74 + 0.23 * u);
-        float flicker = sin(u * 58.0 + seed) * sin(age * 26.0 + u * 11.0);
         vec3 p = iMid + iEdge * (2.0 * u - 1.0) + iLift * bend;
-        p += axis * (position.y * iStyle.y * (0.24 + 0.76 * curve) + 0.068 * flicker * curve);
+        vec3 facing = cross(tangent, cameraPosition - p);
+        vec3 axis = position.z > 0.5 ? up : normalize(facing + up * 0.001);
+        float flicker = sin(u * 26.0 + seed - age * 23.0) * sin(age * 26.0 + u * 11.0);
+        p += axis * (position.y * iStyle.y * (0.22 + 0.78 * sqrt(curve)) + 0.049 * flicker * curve);
         vBlade = position.xy;
         vStyle = iStyle;
         vLayer = position.z;
         gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
       }`,
     fragmentShader: /* glsl */ `
+      uniform sampler2D tAir; uniform vec2 uPixel;
       varying vec2 vBlade; flat varying vec4 vStyle; flat varying float vLayer;
       void main() {
         float u = vBlade.x, y = vBlade.y, age = vStyle.x, seed = vStyle.z, strength = vStyle.w;
         float taper = pow(max(0.0, 4.0 * u * (1.0 - u)), 0.5);
-        float sweep = clamp(age * 15.0 + 0.12, 0.0, 1.17);
-        float bitten = abs(y + 0.035 * sin(u * 54.0 - age * 37.0 + seed));
+        float sweep = min(age * 21.0 + 0.22, 1.14);
+        float skew = sin(u * 33.0 - age * 46.0 + seed);
+        float bitten = abs(y + 0.045 * skew);
         float d = bitten / max(0.08, taper);
+        vec2 crossBlade = vec2(dFdx(y), dFdy(y));
+        if (d > 1.19 || u > sweep + 0.075) discard;
         float head = exp(-abs(u - sweep) * 18.0);
         float face = 1.0 - smoothstep(sweep, sweep + 0.075, u);
-        float fluid = sin(u * 91.0 - age * 35.0 + seed + 7.0 * y);
-        float fibre = pow(clamp(0.5 + 0.5 * fluid, 0.0, 1.0), 5.0);
-        float halfCore = mix(0.075, 0.29, exp(-age * 8.5)) + 0.115 * head;
-        float core = (1.0 - smoothstep(halfCore, halfCore + 0.105, d)) * exp(-age * 2.0);
-        float red = (1.0 - smoothstep(0.12, 0.84, d)) * (0.65 + 0.24 * fibre + 0.27 * head);
-        float ink = 1.0 - smoothstep(0.66, 0.99, d + 0.095 * fluid);
-        vec3 colour = mix(vec3(0.055, 0.009, 0.032), vec3(1.26, 0.091, 0.128), red);
-        colour = mix(colour, vec3(3.0, 2.13, 1.80) * (1.0 + 0.43 * head), core);
-        float a = max(ink * 0.75, red + core * 0.4) * taper * face * strength;
-        if (vLayer > 0.5) a *= 0.54;
+        float fluid = sin(u * 79.0 - age * 59.0 + seed + 22.0 * y + 2.3 * skew);
+        float fibre = smoothstep(0.57, 0.96, fluid);
+        float halfCore = mix(0.12, 0.32, exp(-age * 5.4)) + 0.14 * head;
+        float core = (1.0 - smoothstep(halfCore, halfCore + 0.17, d)) * (0.77 + 0.23 * fibre);
+        float red = (1.0 - smoothstep(0.28, 0.83, d)) * (0.62 + 0.22 * fibre + 0.17 * head);
+        float ink = 1.0 - smoothstep(0.53, 0.85, d + 0.11 * fluid);
+        float ripple = d - (0.66 + 0.24 * age + 0.082 * fluid);
+        float airEdge = (1.0 - smoothstep(0.014, 0.1, abs(ripple))) * (0.24 + 0.76 * fibre);
+        float shade = 1.0 - smoothstep(0.02, 0.15, abs(ripple - 0.084));
+        vec3 colour = mix(vec3(0.041, 0.009, 0.018), vec3(0.82, 0.044, 0.068), red);
+        colour = mix(colour, vec3(0.88, 0.58, 0.38), airEdge * 0.57);
+        colour = mix(colour, vec3(3.6, 3.03, 2.44) * (1.0 + 0.32 * head), core);
+        float a = max(max(ink * 0.62, red + core * 0.56), max(airEdge * 0.28, shade * 0.12)) * taper * face * strength;
+        if (vLayer < 0.5 && d > 0.49 && uPixel.x > 0.0) {
+          float refraction = (1.0 - smoothstep(0.04, 0.37, abs(ripple))) * face * taper * strength;
+          vec2 uv = gl_FragCoord.xy * uPixel;
+          vec2 bend = normalize(crossBlade + 0.00001) * uPixel * (3.0 + 8.0 * fluid) * refraction * sign(y);
+          vec3 behind = texture2D(tAir, clamp(uv + bend, uPixel, 1.0 - uPixel)).rgb;
+          float alpha = max(a, refraction * 0.57);
+          colour = mix(behind, colour, a / max(alpha, 0.001));
+          a = alpha;
+        }
+        if (vLayer > 0.5) a *= 0.34;
         if (a < 0.012) discard;
         gl_FragColor = vec4(colour, min(a, 1.0));
       }`,
@@ -70,6 +88,34 @@ export function makeBlades(scene) {
   mesh.frustumCulled = false;
   mesh.renderOrder = 15;
   scene.add(mesh);
+  let airCopy, airBuffer;
+  mesh.onBeforeRender = (renderer) => {
+    const target = renderer.getRenderTarget();
+    if (!target || target.isWebGLCubeRenderTarget || target.textures.length !== 1) {
+      uniforms.uPixel.value.set(0, 0);
+      return;
+    }
+    const { width, height, texture } = target;
+    const gl = renderer.getContext();
+    if (!airCopy || airCopy.width !== width || airCopy.height !== height || airCopy.texture.type !== texture.type) {
+      airCopy?.dispose();
+      airCopy = new THREE.WebGLRenderTarget(width, height, {
+        type: texture.type, format: texture.format, colorSpace: texture.colorSpace,
+        internalFormat: texture.internalFormat, depthBuffer: false,
+      });
+      renderer.setRenderTarget(airCopy);
+      airBuffer = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+      renderer.setRenderTarget(target);
+      uniforms.tAir.value = airCopy.texture;
+    }
+    // 在刀光落笔前复制当前颜色，顺便解析多重采样。折射只影响刀刃周围的窄带。
+    const framebuffer = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, airBuffer);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, framebuffer);
+    gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    uniforms.uPixel.value.set(1 / width, 1 / height);
+  };
   const slots = Array.from({ length: COUNT }, () => ({
     mid: V(), edge: V(), lift: V(), birth: -Infinity, life: 0, width: 0, seed: 0, strength: 0,
   }));
@@ -88,9 +134,9 @@ export function makeBlades(scene) {
       if (power > 0.001) for (const s of slots) {
         const t = age - s.birth;
         if (t < 0 || t >= s.life) continue;
-        mid.setXYZ(count, ...s.mid);
-        edge.setXYZ(count, ...s.edge);
-        lift.setXYZ(count, ...s.lift);
+        mid.setXYZ(count, s.mid.x, s.mid.y, s.mid.z);
+        edge.setXYZ(count, s.edge.x, s.edge.y, s.edge.z);
+        lift.setXYZ(count, s.lift.x, s.lift.y, s.lift.z);
         style.setXYZW(count, t, s.width * (1 - 0.26 * t / s.life), s.seed,
           s.strength * power * (1 - (t / s.life) ** 1.7));
         count++;

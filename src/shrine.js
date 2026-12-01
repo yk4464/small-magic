@@ -31,6 +31,7 @@ export function createShrine({ air = createAir(), world, ruin, fx, scene, giant,
   const centre = V(), base = V(), target = V(), eye = V();
   const across = V(), up = V(), n = V(), e1 = V(), e2 = V(), slide = V();
   const a = V(), b = V(), from = V(), to = V(), ray = V(), point = V();
+  const drift = V(), centreline = V(), bladeAxis = V(), bladeUp = V();
   const light = arcaneLight(INK), push = { x: 0, y: -999, z: 0, r: 1, power: 0 };
   const stats = { attempts: 0, welds: 0, pieces: 0, trees: 0, furrows: 0, cells: 0, blocked: 0 };
   let phase = 'idle', lastDown = false, power = 0, held = 0, age = 0, t = 0, facing = 0, salt = 0;
@@ -187,6 +188,41 @@ export function createShrine({ air = createAir(), world, ruin, fx, scene, giant,
     gashPath();
   }
 
+  function paintWave(width, blocked) {
+    blades.add(a, b, up, age, width, wave * 9.7, 0.63, 1, 0.86 + roll(33) * 1.06);
+    // 伴刃沿同一截面迸开。格挡时留在主刃的截断点之前。
+    for (let i = 0; i < 3; i++) {
+      const side = i % 2 ? -1 : 1;
+      const offset = 0.67 + 0.59 * i;
+      drift.copy(n).multiplyScalar(side * offset).addScaledVector(up, side * (0.57 + offset * 0.46));
+      from.copy(a).lerp(b, 0.06 + 0.19 * roll(47 + i)).add(drift);
+      to.copy(b).lerp(a, (blocked ? 0.19 : 0.07) + 0.26 * roll(67 + i)).add(drift);
+      if (from.y < ground(from.x, from.z) + 0.26) from.y = ground(from.x, from.z) + 0.26;
+      if (to.y < ground(to.x, to.z) + 0.26) to.y = ground(to.x, to.z) + 0.26;
+      blades.add(from, to, up, age + (i + 1) * 0.011, width * (0.92 - i * 0.18),
+        wave * 13.1 + i * 4.1, 0.33 + 0.18 * roll(7 + i), 0.96 - i * 0.16, 0.43 + 1.4 * roll(92 + i));
+    }
+    if (!blocked) {
+      // 远近交错的余波从施法方向掠过，避免所有刀光都在玩家身后的边沿。
+      const near = wave % 2 === 0;
+      const depth = Math.min(radius * 0.63, near ? 7 + 9 * roll(262) : 19 + 10 * roll(262));
+      const shift = (roll(263) - 0.5) * depth * 0.71;
+      const dx = Math.sin(facing), dz = Math.cos(facing);
+      centreline.copy(centre).add(drift.set(dx * depth + dz * shift, 0, dz * depth - dx * shift));
+      centreline.y = ground(centreline.x, centreline.z) + (near ? 2.4 : 4.1) + 3.4 * roll(264);
+      const heading = facing + (roll(265) - 0.5) * 1.42;
+      bladeAxis.set(Math.cos(heading), (roll(266) - 0.5) * 0.89, -Math.sin(heading)).normalize();
+      bladeUp.copy(up).lerp(drift.set(0, 1, 0), 0.6).normalize();
+      const length = Math.min(radius * 0.2, (near ? 3.4 : 6.3) + 3.5 * roll(267));
+      from.copy(centreline).addScaledVector(bladeAxis, -length);
+      to.copy(centreline).addScaledVector(bladeAxis, length);
+      from.y = Math.max(from.y, ground(from.x, from.z) + 0.42);
+      to.y = Math.max(to.y, ground(to.x, to.z) + 0.42);
+      blades.add(from, to, bladeUp, age + 0.04, width * (near ? 0.63 : 0.86), wave * 8.1,
+        0.34, 0.78, 0.76 + roll(269) * 1.23);
+    }
+  }
+
   function slash() {
     // 高密度余波留给画面，实体斩切最多每三拍一次。
     const physical = wave % 3 === 1;
@@ -221,11 +257,8 @@ export function createShrine({ air = createAir(), world, ruin, fx, scene, giant,
     }
     if (a.distanceToSquared(b) < 0.1) { wave++; return; }
 
-    const width = 0.64 + power * 0.4 + roll(6) * 0.31;
-    blades.add(a, b, up, age, width, wave * 9.7, 0.86, 1, 0.73 + roll(33) * 0.74);
-    from.copy(a).lerp(b, 0.08 + 0.22 * roll(47)).addScaledVector(up, -0.78 * width);
-    to.copy(b).lerp(a, 0.15 + 0.19 * roll(67)).addScaledVector(up, -0.68 * width);
-    blades.add(from, to, up, age + BEAT, width * 0.56, wave * 13.1, 0.53 + 0.19 * roll(7), 0.64, 0.62 + roll(92));
+    const width = 0.87 + power * 0.42 + roll(6) * 0.29;
+    paintWave(width, blocked);
     const stop = end - (blocked ? 0.061 : 0);
     let cut;
     if (stop + half > 0.055) {
