@@ -307,7 +307,8 @@ export function plan(gnd, trees = [], parts = []) {
   }
 
   const firstLandmark = b.pieces.length;
-  addLandmarks(b, gnd, floors);
+  const landmarkSurfaces = addLandmarks(b, gnd, floors);
+  floors.push({ landmarkSurfaces, pieces: b.pieces });
   const landmarkGround = b.pieces.slice(firstLandmark).filter((p) => p.mat === 'ground');
 
   // ============================================================================================================ the trees
@@ -338,7 +339,7 @@ export function plan(gnd, trees = [], parts = []) {
   };
   const patches = [
     ...Object.values(HAMLET_SITES).map(([x, z]) => [x, z, 24, 24]),
-    ...Object.entries(LANDMARK_SITES).map(([name, [x, z]]) => [x, z, 13, name === 'aqueduct' ? 21 : 13]),
+    ...Object.entries(LANDMARK_SITES).map(([name, [x, z]]) => [x, z, name === 'arena' ? 23 : 13, name === 'aqueduct' || name === 'arena' ? 23 : 13]),
   ];
   for (const [wx, wz, rx, rz] of patches) for (let i = Math.floor((wx - rx) / T); i <= Math.floor((wx + rx) / T); i++) for (let j = Math.floor((wz - rz) / T); j <= Math.floor((wz + rz) / T); j++) {
     if (seen.has(i + ',' + j)) continue;
