@@ -101,7 +101,7 @@ renderer.autoClear = false;
 }
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
-// (the shadows made only every so many frames, where a machine is given less: asked for by hand, below, before each such frame)
+// 树叶的投影随风变化，不能仅凭角色和建筑静止来复用阴影图。
 renderer.shadowMap.autoUpdate = grade.shadowEvery <= 1;
 let shadowIn = 0;
 document.getElementById('view').appendChild(renderer.domElement);

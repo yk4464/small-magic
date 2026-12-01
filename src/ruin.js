@@ -548,7 +548,7 @@ export async function createRuin({ air, meadow, scene, fx, say, turn, slowCard =
     let lo = Infinity, hi = -1;
     stir = 0;
     // (longer steps: every piece is read, and if any has moved a new step has come back)
-    const tNow = performance.now(), smooth = !replay && (world.dt > DT * 1.01 || tNow - snapAt < 150);
+    const tNow = performance.now(), smooth = !asleep && !replay && (world.dt > DT * 1.01 || tNow - snapAt < 150);
     let between = 1;
     if (smooth) {
       let fresh = false;
@@ -772,7 +772,9 @@ export async function createRuin({ air, meadow, scene, fx, say, turn, slowCard =
       if (renewing && dt > 0 && s.renew()) renewing = false;
       // (welds made again by the spell of time are unbreakable for a moment, then as strong as they were)
       if (dt > 0 && mendIn > 0 && (mendIn -= dt) <= 0 && s.rearm(350) > 0) mendIn = 1e-6;
-      bedDt = dt; draw(); bedDt = 0; grow(dt);
+      // 休眠只跳过刚体矩阵同步。最后一帧插值仍要收尾，树木也有独立的动画。
+      if (!asleep || smoothing || halvesNew) { bedDt = asleep ? 0 : dt; draw(); bedDt = 0; } else stir = 0;
+      grow(dt);
       if (dt > 0) { if (stir > 1.5e-3 || cap.some(Boolean)) wake(); else if ((quiet += dt) > 2.5 && !asleep && !renewing && !hung.length && mendIn <= 0 && easing <= 0 && !outgoing.length) { asleep = true; holdAll(); } }
     },
     /** Whether the physics is resting (nothing has moved for a while), and how far the piece that moved most went last frame. */
