@@ -9,6 +9,29 @@ import { TIME_VISUAL } from './time-visual.js';
 
 const QUAD = /* glsl */ `out vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 
+// The ordinary pass keeps every spell's screen-space treatment. When none of those effects is active, the expensive
+// depth, shafts and multi-level glow work can be reduced to two blur levels without changing the world render.
+const FAST = /* glsl */ `
+  precision highp float;
+  uniform sampler2D tDrawn;
+  in vec2 vUv;
+  layout(location = 0) out vec4 outC;
+  void main() {
+    vec3 c = texture(tDrawn, vUv).rgb;
+    vec3 glow = max(textureLod(tDrawn, vUv, 3.0).rgb - 0.95, 0.0) * 0.28;
+    glow += max(textureLod(tDrawn, vUv, 5.0).rgb - 0.95, 0.0) * 0.44;
+    c += glow;
+    c *= 1.02;
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c *= (1.0 + l / 9.0) / (1.0 + l * 0.62);
+    l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c = mix(vec3(l), c, 1.16);
+    c = pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
+    c = mix(c, c * c * (3.0 - 2.0 * c), 0.22);
+    c *= 1.0 - 0.3 * pow(length(vUv - 0.5) * 1.25, 3.0);
+    outC = vec4(c, 1.0);
+  }`;
+
 export function createPage(renderer, samples = 4) {
   const size = renderer.getDrawingBufferSize(new THREE.Vector2());
   const scene = new THREE.WebGLRenderTarget(size.x, size.y, { samples, type: THREE.HalfFloatType, depthBuffer: true, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
@@ -446,14 +469,31 @@ export function createPage(renderer, samples = 4) {
         outC = vec4(c, 1.0);
       }`,
   });
+  const fastPrint = new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false,
+    uniforms: { tDrawn: { value: scene.texture } }, vertexShader: QUAD, fragmentShader: FAST,
+  });
   print.uniforms.uTimeStop = { value: new THREE.Vector4(0, 0, 1, 1) };
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), print);
+  const fastQuad = new THREE.Mesh(quad.geometry, fastPrint);
   quad.frustumCulled = false;
+  fastQuad.frustumCulled = false;
   const stage = new THREE.Scene();
   stage.add(quad);
+  const fastStage = new THREE.Scene();
+  fastStage.add(fastQuad);
   const flat = new THREE.Camera(), v = new THREE.Vector3(), fwd = new THREE.Vector3();
   const domeAt = new THREE.Vector3();
   let sunDim = 1;
+  const canFast = () => {
+    const u = print.uniforms;
+    return u.uSunUv.value.z <= 0 && u.uHeat.value <= 0.0001 && u.uDoom.value <= 0.0001 && u.uRewind.value <= 0.0001
+      && u.uInk.value === 0 && u.uWhite.value <= 0.0001 && u.uBlaze.value <= 0.0001 && u.uNova.value.x <= 0
+      && u.uSear.value.w <= 0.0001 && u.uShock.value.w <= 0.0001 && u.uHole.value.w <= 0.0001
+      && u.uHoleB.value.z <= 0.0001 && u.uDust.value.w <= 0.0001 && u.uCutFx.value.x === 0
+      && u.uCutFx.value.y === 0 && u.uCutFx.value.w <= 0.0001 && u.uCutWorld.value.w <= 0.0001
+      && u.uCutStep.value.y <= 0.0001 && u.uCutStep.value.w <= 0.0001 && u.uTimeStop.value.x <= 0.0001;
+  };
   return {
     depth: scene.depthTexture,
     /** How much fire is in the eye, 0 to 1. */
@@ -537,7 +577,7 @@ export function createPage(renderer, samples = 4) {
       const waits = [renderer.compileAsync(world, camera)];
       if (hand) waits.push(renderer.compileAsync(hand.scene, hand.camera));
       renderer.setRenderTarget(null);
-      waits.push(renderer.compileAsync(stage, flat));
+      waits.push(renderer.compileAsync(stage, flat), renderer.compileAsync(fastStage, flat));
       await Promise.all(waits);
     },
     /** world, camera: what is seen. hand: { scene, camera }, drawn over it. sun: the way to the sun. */
@@ -548,8 +588,9 @@ export function createPage(renderer, samples = 4) {
       v.copy(camera.position).addScaledVector(sun, 1000).project(camera);
       const u = print.uniforms;
       u.uSunUv.value.set(v.x * 0.5 + 0.5, v.y * 0.5 + 0.5, facing > 0 ? Math.min(1, facing * 1.6) * sunDim : 0);
+      const fast = canFast();
       // 没有后处理读取场景深度时，不把多重采样深度复制到纹理。
-      const depth = u.uSunUv.value.z > 0 || u.uHole.value.w > 0 || u.uSear.value.w > 0 || u.uDust.value.w > 0 || u.uCutWorld.value.w > 0 || u.uCutStep.value.w > 0;
+      const depth = !fast && (u.uSunUv.value.z > 0 || u.uHole.value.w > 0 || u.uSear.value.w > 0 || u.uDust.value.w > 0 || u.uCutWorld.value.w > 0 || u.uCutStep.value.w > 0);
       scene.resolveDepthBuffer = depth;
       renderer.setRenderTarget(scene);
       renderer.setClearColor(0x000000, 1);
@@ -563,7 +604,7 @@ export function createPage(renderer, samples = 4) {
         renderer.render(hand.scene, hand.camera);
       }
       renderer.setRenderTarget(null);
-      renderer.render(stage, flat);
+      renderer.render(fast ? fastStage : stage, flat);
     },
   };
 }

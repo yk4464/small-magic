@@ -755,6 +755,9 @@ export async function createRuin({ air, meadow, scene, fx, say, turn, slowCard =
       // (on time: within an eighth of the shortest they have lately been. Late, the physics' share comes down a quarter to one a second; on time, it goes back up an eighth a second)
       if (frameMs < best) best = frameMs; else best += (frameMs - best) * 0.0005;
       if (asleep) { /* (kept as it was: a card that was behind will be behind again) */ } else if (frameMs > Math.max(8, best * 1.125)) share = Math.max(0.5, share - 0.004 * Math.min(4, frameMs / best)); else share = Math.min(2, share + 0.002);
+      // Resting bodies have already uploaded their transforms. Operations that can affect them call wake(), while
+      // replay still needs the draw path below.
+      if (asleep && !replay) return;
       if (relayQ.length) relayWork(2.5);
       if (replay) { draw(); for (const g of groves) { if (g.state !== 'stand' && g.state !== 'logs') follow(g); show(g); } if (stirred) { PT.tex.needsUpdate = true; stirred = false; } return; }
       if (easing > 0) { easing = Math.max(0, easing - dt); world.gravity = [0, 0, -GRAVITY * (1 - easing / EASE) ** 2]; }
