@@ -5,31 +5,39 @@
 // The staff is drawn last, by itself, over everything.
 import * as THREE from 'three';
 import { SIGIL } from './sigil.js';
-import { TIME_VISUAL } from './time-visual.js';
+import { RELEASE_TRANSITION, STOP_TRANSITION, TIME_VISUAL } from './time-visual.js';
 
 const QUAD = /* glsl */ `out vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 
-// The ordinary pass keeps every spell's screen-space treatment. When none of those effects is active, the expensive
-// depth, shafts and multi-level glow work can be reduced to two blur levels without changing the world render.
-const FAST = /* glsl */ `
-  precision highp float;
-  uniform sampler2D tDrawn;
-  in vec2 vUv;
-  layout(location = 0) out vec4 outC;
-  void main() {
-    vec3 c = texture(tDrawn, vUv).rgb;
-    vec3 glow = max(textureLod(tDrawn, vUv, 3.0).rgb - 0.95, 0.0) * 0.28;
-    glow += max(textureLod(tDrawn, vUv, 5.0).rgb - 0.95, 0.0) * 0.44;
-    c += glow;
+const FINISH = /* glsl */ `
+  vec3 bloom(vec2 uv) {
+    vec3 glow = vec3(0.0);
+    for (int i = 2; i <= 6; i++) glow += max(textureLod(tDrawn, uv, float(i)).rgb - 0.95, 0.0) * (i < 4 ? 0.14 : 0.22);
+    return glow;
+  }
+  vec3 tone(vec3 c) {
     c *= 1.02;
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c *= (1.0 + l / 9.0) / (1.0 + l * 0.62);
     l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = mix(vec3(l), c, 1.16);
     c = pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
-    c = mix(c, c * c * (3.0 - 2.0 * c), 0.22);
-    c *= 1.0 - 0.3 * pow(length(vUv - 0.5) * 1.25, 3.0);
-    outC = vec4(c, 1.0);
+    return mix(c, c * c * (3.0 - 2.0 * c), 0.22);
+  }
+  float vignette(vec2 uv, float doom) {
+    return 1.0 - (0.3 + 0.25 * doom) * pow(length(uv - 0.5) * 1.25, 3.0);
+  }`;
+
+// 只跳过未启用的特效，保留原本的采样、辉光和调色。
+const FAST = /* glsl */ `
+  precision highp float;
+  uniform sampler2D tDrawn;
+  in vec2 vUv;
+  layout(location = 0) out vec4 outC;
+  ${FINISH}
+  void main() {
+    vec3 c = textureLod(tDrawn, clamp(vUv, vec2(0.002), vec2(0.998)), 0.0).rgb;
+    outC = vec4(tone(c + bloom(vUv) * 0.55) * vignette(vUv, 0.0), 1.0);
   }`;
 
 export function createPage(renderer, samples = 4) {
@@ -77,6 +85,7 @@ export function createPage(renderer, samples = 4) {
         if (t <= 0.0) return 1e4;
         P = uCutCam + dir * t; return length(P - uCutWorld.xyz);
       }
+      ${FINISH}
       void main() {
         // a blast's ring in the air bends what is seen through it, and splits its colours a little
         vec2 at = vUv, asp0 = vec2(uSize.x / uSize.y, 1.0), sd = (vUv - uShock.xy) * asp0; float sl = length(sd), bend = 0.0;
@@ -281,9 +290,7 @@ export function createPage(renderer, samples = 4) {
           c += uSunCol * (acc / 24.0) * uSunUv.z * 0.5;
         }
         // --- glow ---
-        vec3 glow = vec3(0.0);
-        for (int i = 2; i <= 6; i++) glow += max(textureLod(tDrawn, vUv, float(i)).rgb - 0.95, 0.0) * (i < 4 ? 0.14 : 0.22);
-        c += glow * (0.55 + 0.3 * uHeat);
+        c += bloom(vUv) * (0.55 + 0.3 * uHeat);
         // the hole itself: nothing; with the last light that gets round it as a thin bright ring at its edge
         if (hback > 0.5) {
           float hpx = 1.5 / uSize.y, ho = (hl - uHoleB.x * 1.07) / (uHoleB.x * 0.04 + hpx);
@@ -307,14 +314,7 @@ export function createPage(renderer, samples = 4) {
         // a blast's light is on everything: shade goes red-brown and the whole of what is seen is lifted toward its orange
         c = mix(c, c * vec3(0.55, 0.25, 0.16), min(1.0, uBlaze * 1.2) * (1.0 - smoothstep(1.2, 2.6, dl))) + vec3(1.0, 0.33, 0.08) * min(uBlaze, 1.2) * 0.6;
         // --- seen ---
-        c *= 1.02;
-        float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-        c *= (1.0 + l / 9.0) / (1.0 + l * 0.62);
-        l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-        c = mix(vec3(l), c, 1.16);
-        c = pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
-        // a little more depth in the darks, and the corners eased
-        c = mix(c, c * c * (3.0 - 2.0 * c), 0.22);
+        c = tone(c);
         // the instant it lands: ink. Black and white and nothing between, with rays from the place, then the same turned about.
         if (uInk != 0.0) {
           float k = smoothstep(0.3, 0.36, dot(c, vec3(0.299, 0.587, 0.114))), cell = floor(atan(sd.y, sd.x) * 44.0);
@@ -324,7 +324,7 @@ export function createPage(renderer, samples = 4) {
           k = mix(k, 1.0 - k, ray);
           c = uInk > 0.0 ? vec3(k) : vec3(1.0 - k);
         } else c = mix(c, vec3(1.0, 0.97, 0.9), uWhite);
-        c *= 1.0 - (0.3 + 0.25 * uDoom) * pow(length(vUv - 0.5) * 1.25, 3.0);
+        c *= vignette(vUv, uDoom);
         // Zenith's instant (zenith.js, nova), in the sun's own colours: (1) white, the world in flat black, black
         // lines of speed from where it struck; (2) black, the place a disc of light with rays of gold, the world's
         // edges drawn in fire; (3) three flat tones of fire, rays of white and black by turns, new each beat; (4) a
@@ -487,12 +487,14 @@ export function createPage(renderer, samples = 4) {
   let sunDim = 1;
   const canFast = () => {
     const u = print.uniforms;
+    const stop = u.uTimeStop.value;
     return u.uSunUv.value.z <= 0 && u.uHeat.value <= 0.0001 && u.uDoom.value <= 0.0001 && u.uRewind.value <= 0.0001
-      && u.uInk.value === 0 && u.uWhite.value <= 0.0001 && u.uBlaze.value <= 0.0001 && u.uNova.value.x <= 0
-      && u.uSear.value.w <= 0.0001 && u.uShock.value.w <= 0.0001 && u.uHole.value.w <= 0.0001
-      && u.uHoleB.value.z <= 0.0001 && u.uDust.value.w <= 0.0001 && u.uCutFx.value.x === 0
-      && u.uCutFx.value.y === 0 && u.uCutFx.value.w <= 0.0001 && u.uCutWorld.value.w <= 0.0001
-      && u.uCutStep.value.y <= 0.0001 && u.uCutStep.value.w <= 0.0001 && u.uTimeStop.value.x <= 0.0001;
+      && u.uInk.value === 0 && u.uWhite.value <= 0.0001 && u.uBlaze.value <= 0.0001 && u.uNova.value.x <= 0.5
+      && u.uSear.value.w <= 0 && u.uSearB.value.y <= 0 && u.uShock.value.w <= 0.0001 && u.uHole.value.w <= 0
+      && u.uDust.value.w <= 0 && u.uCutFx.value.x <= 0.5 && u.uCutFx.value.w <= 0.0001
+      && u.uCutDraw.value.x === 0 && u.uCutWorld.value.w <= 0 && u.uCutWorldN.value.w <= 0
+      && u.uCutStep.value.y <= 0.5 && u.uCutStep.value.w <= 0
+      && stop.x <= 0.0001 && stop.z >= STOP_TRANSITION && stop.w >= RELEASE_TRANSITION;
   };
   return {
     depth: scene.depthTexture,
@@ -590,7 +592,7 @@ export function createPage(renderer, samples = 4) {
       u.uSunUv.value.set(v.x * 0.5 + 0.5, v.y * 0.5 + 0.5, facing > 0 ? Math.min(1, facing * 1.6) * sunDim : 0);
       const fast = canFast();
       // 没有后处理读取场景深度时，不把多重采样深度复制到纹理。
-      const depth = !fast && (u.uSunUv.value.z > 0 || u.uHole.value.w > 0 || u.uSear.value.w > 0 || u.uDust.value.w > 0 || u.uCutWorld.value.w > 0 || u.uCutStep.value.w > 0);
+      const depth = u.uSunUv.value.z > 0 || u.uHole.value.w > 0 || u.uSear.value.w > 0 || u.uDust.value.w > 0 || u.uCutWorld.value.w > 0 || u.uCutStep.value.w > 0;
       scene.resolveDepthBuffer = depth;
       renderer.setRenderTarget(scene);
       renderer.setClearColor(0x000000, 1);

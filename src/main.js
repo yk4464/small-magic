@@ -101,12 +101,9 @@ renderer.autoClear = false;
 }
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
-// A directional shadow map is view-independent. Keep the high-quality 4096² result until a caster or its
-// geometry changes; rebuilding the identical map every frame otherwise wastes the largest GPU pass in a still scene.
-renderer.shadowMap.autoUpdate = false;
+// 树叶的投影随风变化，不能仅凭角色和建筑静止来复用阴影图。
+renderer.shadowMap.autoUpdate = grade.shadowEvery <= 1;
 let shadowIn = 0;
-let shadowDirty = true;
-const dirtyShadows = () => { shadowDirty = true; };
 document.getElementById('view').appendChild(renderer.domElement);
 // Listened for from the start, not once loaded: the page may go fullscreen while the world is still being made.
 const fitting = [];
@@ -182,7 +179,7 @@ function regrade(name, graphics) {
   if (Object.keys(next).every((key) => next[key] === grade[key])) return;
   Object.assign(grade, next);
   camera.far = grade.distance; post.samples = grade.samples; world.less(grade);
-  renderer.shadowMap.autoUpdate = false; shadowIn = 0; dirtyShadows(); renderer.shadowMap.needsUpdate = true;
+  renderer.shadowMap.autoUpdate = grade.shadowEvery <= 1; shadowIn = 0; renderer.shadowMap.needsUpdate = true;
   fitView();
 }
 world.less(grade);
@@ -425,9 +422,7 @@ function tick(dt) {
   if (zenith?.locked) { inp.move.x = 0; inp.move.y = 0; inp.jump = inp.jumpHeld = false; inp.sprint = false; inp.dash = false; inp.spell = 0; }
   // (the Cleave's stopped and slowed time is his as well: he walks, jumps and falls as slowly as the world goes, and
   // only his look is his own. Otherwise he ran about at full speed among things hanging in the air.)
-  const shadowX = walker.feet.x, shadowY = walker.feet.y, shadowZ = walker.feet.z;
   walker.update(dt * (cleave?.pace ?? 1), inp);
-  if (Math.abs(walker.feet.x - shadowX) > 0.002 || Math.abs(walker.feet.y - shadowY) > 0.002 || Math.abs(walker.feet.z - shadowZ) > 0.002) dirtyShadows();
   if (spells && !duel) gustOn(dt * (cleave?.pace ?? 1), inp);
   // (the title's eye: behind your own wizard and to his left, a little above his shoulder, swaying slowly. It looks
   // along the way he faces and a little to the left of it, so that he stands large in the right of the view with
@@ -471,12 +466,8 @@ function tick(dt) {
   }
   drill?.update(dt * pace, eyeAt);
   if (!duel) other?.update(dt * pace, camera);
-  // Visible skinned wizards animate even when their feet are still, so their cast shadows must not use a stale map.
-  if (me?.body.visible || other?.body.visible) dirtyShadows();
   time.before(dt);
   ruin?.update(dt * pace);
-  // Loose ruin pieces are shadow casters while they move; the settled structure can reuse its last map.
-  if (ruin && !ruin.asleep) dirtyShadows();
   // (what the Cleave cut off the land: hung by the clock on the wall, slid by the world's)
   world.slide?.(dt * pace, dt, fx, ruin?.heave);
   if (spells) spells.update(dt * pace, dt); else { blast.update(dt * pace, dt, camera.position); hole.update(dt * pace, dt, camera.position); twister.update(dt * pace, dt, camera.position); }
@@ -523,13 +514,12 @@ function tick(dt) {
   post.sear(camera, zenith?.sear, air.uniforms.uNow.value);
   // (in stopped time the eye has all the time it wants to get used to a glare: the blaze over the whole view and the closing of the eye for fire ease off)
   post.heat = Math.min(1, fire.glare * 0.85 + (spells?.glare ?? 0) * 0.6) * (1 - 0.6 * time.on);
-  if (grade.shadowEvery > 1 && --shadowIn <= 0) { shadowIn = grade.shadowEvery; dirtyShadows(); }
+  if (grade.shadowEvery > 1 && --shadowIn <= 0) { shadowIn = grade.shadowEvery; renderer.shadowMap.needsUpdate = true; }
   drawFrame();
 }
 
 function drawFrame() {
   world.prepareRender();
-  if (shadowDirty) { renderer.shadowMap.needsUpdate = true; shadowDirty = false; }
   post.render(scene, camera, free || (third && me) || (giant?.view.k ?? 0) > 0.03 || (zenith?.view.k ?? 0) > 0.03 ? null : staff, SUN);
 }
 

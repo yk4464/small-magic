@@ -548,7 +548,7 @@ export async function createRuin({ air, meadow, scene, fx, say, turn, slowCard =
     let lo = Infinity, hi = -1;
     stir = 0;
     // (longer steps: every piece is read, and if any has moved a new step has come back)
-    const tNow = performance.now(), smooth = !replay && (world.dt > DT * 1.01 || tNow - snapAt < 150);
+    const tNow = performance.now(), smooth = !asleep && !replay && (world.dt > DT * 1.01 || tNow - snapAt < 150);
     let between = 1;
     if (smooth) {
       let fresh = false;
@@ -755,9 +755,6 @@ export async function createRuin({ air, meadow, scene, fx, say, turn, slowCard =
       // (on time: within an eighth of the shortest they have lately been. Late, the physics' share comes down a quarter to one a second; on time, it goes back up an eighth a second)
       if (frameMs < best) best = frameMs; else best += (frameMs - best) * 0.0005;
       if (asleep) { /* (kept as it was: a card that was behind will be behind again) */ } else if (frameMs > Math.max(8, best * 1.125)) share = Math.max(0.5, share - 0.004 * Math.min(4, frameMs / best)); else share = Math.min(2, share + 0.002);
-      // Resting bodies have already uploaded their transforms. Operations that can affect them call wake(), while
-      // replay still needs the draw path below.
-      if (asleep && !replay) return;
       if (relayQ.length) relayWork(2.5);
       if (replay) { draw(); for (const g of groves) { if (g.state !== 'stand' && g.state !== 'logs') follow(g); show(g); } if (stirred) { PT.tex.needsUpdate = true; stirred = false; } return; }
       if (easing > 0) { easing = Math.max(0, easing - dt); world.gravity = [0, 0, -GRAVITY * (1 - easing / EASE) ** 2]; }
@@ -775,7 +772,9 @@ export async function createRuin({ air, meadow, scene, fx, say, turn, slowCard =
       if (renewing && dt > 0 && s.renew()) renewing = false;
       // (welds made again by the spell of time are unbreakable for a moment, then as strong as they were)
       if (dt > 0 && mendIn > 0 && (mendIn -= dt) <= 0 && s.rearm(350) > 0) mendIn = 1e-6;
-      bedDt = dt; draw(); bedDt = 0; grow(dt);
+      // 休眠只跳过刚体矩阵同步。最后一帧插值仍要收尾，树木也有独立的动画。
+      if (!asleep || smoothing || halvesNew) { bedDt = asleep ? 0 : dt; draw(); bedDt = 0; } else stir = 0;
+      grow(dt);
       if (dt > 0) { if (stir > 1.5e-3 || cap.some(Boolean)) wake(); else if ((quiet += dt) > 2.5 && !asleep && !renewing && !hung.length && mendIn <= 0 && easing <= 0 && !outgoing.length) { asleep = true; holdAll(); } }
     },
     /** Whether the physics is resting (nothing has moved for a while), and how far the piece that moved most went last frame. */
