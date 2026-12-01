@@ -5,7 +5,7 @@
 // It is small, and what is in it is put there by hand. Only the grass, the flowers and the far woods are scattered.
 import * as THREE from 'three';
 import { GARDENS, LANES, PADS, YARDS } from '../structures.js';
-import { LANDMARK_LANES, LANDMARK_PADS, LANDMARK_SITES, LANDMARK_YARDS } from '../landmarks.js';
+import { LANDMARK_LANES, LANDMARK_PADS, LANDMARK_SITES, LANDMARK_YARDS, paintLandmarks } from '../landmarks.js';
 import { noise, rng } from '../noise.js';
 import { ball, block, knead, put, roll, sstep } from '../shape.js';
 import { AIR, GROUND, MAP, SUN, shadowed } from '../air.js';
@@ -81,7 +81,7 @@ function terrain(sandbox) {
     return Math.max(width - stream(x, z), POND[2] - Math.hypot(x - POND[0], z - POND[1]) + 1.2 * noise(x * 0.3, z * 0.3));
   };
   const height = (x, z) => raw(x, z, wet(x, z));
-  const pads = (sandbox ? [...PADS, ...LANDMARK_PADS] : PADS).map((p) => ({ ...p, y: height(p.x, p.z) }));
+  const pads = (sandbox ? [...PADS, ...LANDMARK_PADS] : PADS).map((p) => ({ ...p, y: p.level ?? height(p.x, p.z) }));
   const groups = {};
   for (const p of pads) (groups[p.group ?? p.name] ??= []).push(p);
   for (const list of Object.values(groups)) {
@@ -90,7 +90,11 @@ function terrain(sandbox) {
   }
   const ground = (x, z) => {
     let h = height(x, z);
-    for (const p of pads) { const d = Math.hypot(Math.max(Math.abs(x - p.x) - p.hx, 0), Math.max(Math.abs(z - p.z) - p.hz, 0)); if (d < p.fall) h += (p.y - h) * (1 - sstep(0, p.fall, d)); }
+    for (const p of pads) {
+      const dx = Math.abs(x - p.x), dz = Math.abs(z - p.z);
+      const d = p.radius ? Math.max(0, Math.hypot(dx, dz) - p.radius) : Math.hypot(Math.max(dx - p.hx, 0), Math.max(dz - p.hz, 0));
+      if (d < p.fall) h += (p.y - h) * (1 - sstep(0, p.fall, d));
+    }
     return dugAny ? h + dugAt(x, z) : h;
   };
   return { ground, pads, wet };
@@ -314,7 +318,8 @@ export async function createWorld({ air, scene, say, turn, grade = null, sandbox
       const shore = sstep(-1.6, -0.2, w), ring = Math.hypot(x - CIRCLE[0], z - CIRCLE[1]);
       // flowers: thick in drifts, none on the path, the shore or among the stones
       // (and thickest of all in a garden)
-      const drift = Math.max(0.07 + 0.62 * sstep(0.12, 0.6, noise(x * 0.035 + 50, z * 0.035) + 0.5 * noise(x * 0.11, z * 0.11 + 9)), sstep(0, 0.5, inside(GARDENS, x, z))) * (1 - path) * (1 - shore);
+      const arena = expanded ? sstep(17, 13, Math.hypot(x - LANDMARK_SITES.arena[0], z - LANDMARK_SITES.arena[1])) : 0;
+      const drift = Math.max(0.07 + 0.62 * sstep(0.12, 0.6, noise(x * 0.035 + 50, z * 0.035) + 0.5 * noise(x * 0.11, z * 0.11 + 9)), sstep(0, 0.5, inside(GARDENS, x, z))) * (1 - path) * (1 - shore) * (1 - 0.76 * arena);
       const grass = (1 - path) * sstep(WATER + 0.02, WATER + 0.22, y) * (1 - 0.55 * sstep(3.2, 1.6, ring));
       kind[k] = path * 255; kind[k + 1] = shore * 255; kind[k + 2] = drift * 255; kind[k + 3] = grass * 255;
     }
@@ -699,14 +704,14 @@ export async function createWorld({ air, scene, say, turn, grade = null, sandbox
   tree(-23, -2, { h: 10, spread: 4.6, pal: WARM, lean: 0.5 });
   tree(23, -13, { h: 10.5, spread: 4.8 });
   tree(-14, -25, { h: 9.5, spread: 4.4 });
-  tree(-31, 23, { h: 10, spread: 4.6 });
+  tree(expanded ? -30 : -31, expanded ? 20.8 : 23, { h: 10, spread: 4.6 });
   tree(31, 27, { h: 9.5, spread: 4.4, pal: WARM });
   tree(-5, -47, { h: 11, spread: 5 });
   tree(27, -39, { h: 9, spread: 4.2, pal: WARM });
   tree(29, expanded ? 15.5 : 11.5, { h: 8.5, spread: 3.8, lean: -0.8 });
   tree(-36, -30, { h: 10, spread: 4.6 });
   tree(14, -44, { h: 8.5, spread: 3.8, pal: WARM });
-  for (const [x, z, h] of [[-40, -14, 17], [-44, -3, 15], [39, -26, 17], expanded ? [50, -18, 14.5] : [43, -12, 14.5], [-33, -43, 16], [18, -55, 17.5], [-12, -58, 15.5], expanded ? [-52, 20, 16] : [-46, 12, 16], expanded ? [53, 10, 15] : [46, 6, 15]]) pine(x, z, h);
+  for (const [x, z, h] of [[-40, -14, 17], expanded ? [-49, -5, 15] : [-44, -3, 15], expanded ? [32, -44, 17] : [39, -26, 17], expanded ? [65, -11, 14.5] : [43, -12, 14.5], [-33, -43, 16], [18, -55, 17.5], [-12, -58, 15.5], expanded ? [-59, 17, 16] : [-46, 12, 16], expanded ? [53, 10, 15] : [46, 6, 15]]) pine(x, z, h);
   for (const [x, z, r] of [[-12.5, 12, 1.1], [15, 18.5, 0.9], [-20, 1, 1.0], [25.5, -10, 1.1], [-17, -22, 0.9], [9, 9.5, 0.8], [-7, -6, 0.9], [12, -20, 1.0], [-27, 13, 1.1], [33, 20, 1.0], [-3, -40, 0.9], [22, -33, 1.0], [26, 14, 0.8]]) bush(x, z, r, R() < 0.4 ? WARM : GREEN);
 
   // ===================================================================================================== rocks and stones
@@ -1311,6 +1316,7 @@ export async function createWorld({ air, scene, say, turn, grade = null, sandbox
     },
     /** A terrace is laid: it is walked on at its own height, and nothing grows through it. */
     pave(f) {
+      if (f.landmarkSurfaces) { paintLandmarks(scene, air, f.landmarkSurfaces, f.pieces); return; }
       floors.push(f);
       if (f.piece !== undefined) return;
       const at = (v, o) => Math.floor(((v - o) / MAP.size) * 512);
