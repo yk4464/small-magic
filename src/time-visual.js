@@ -59,7 +59,7 @@ export const TIME_VISUAL = /* glsl */ `
     float tone = smoothstep(0.04, 0.96, luma);
     vec3 still = mix(vec3(0.053, 0.048, 0.071), vec3(0.81, 0.80, 0.87), tone);
     still = mix(still, vec3(0.11, 0.06, 0.035) + tone * vec3(0.83, 0.69, 0.47), gold);
-    return mix(still, colour, 0.16);
+    return mix(still, colour, 0.34);
   }
 
   vec3 timeTransition(vec3 colour, TimeWave wave, float stop, float release) {

@@ -9,15 +9,14 @@
 // Winding back undoes entries from the last; when time is let go the physics is put where the pieces then are,
 // going as they were, and the welds that had not yet broken are made again (ruin.js `memory`).
 import * as THREE from 'three';
-import { SIGIL } from './sigil.js';
+import { createTimeClock } from './time-clock.js';
 import { RELEASE_TRANSITION, STOP_TRANSITION } from './time-visual.js';
 
 const RATE = 30;            // entries a second while things are happening
 const MOST = 140e6;         // bytes of it kept; the oldest goes first
 const CELLS_EVERY = 3;      // the ground is looked at every so many entries
 
-export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, scene }) {
-  const U = air.uniforms, shared = () => Object.fromEntries(Object.keys(U).map((k) => [k, U[k]]));
+export function createTime({ air, world, fire, ruin, blast, hole, twister, scene, actors = [] }) {
   const M = ruin?.memory ?? null, F = fire.memory, S = world.state, data = S.data, N = S.N;
 
   // --- what is written down ---
@@ -31,6 +30,7 @@ export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, s
   // (the great spells as they are, each as one line of text: written down when it changes, and put back; and how
   // many times the earth has been torn bare)
   const big = { b: blast, h: hole, t: twister }, lastBig = { b: JSON.stringify(blast.memory()), h: JSON.stringify(hole.memory()), t: JSON.stringify(twister.memory()) };
+  const lastActors = actors.map((actor) => JSON.stringify(actor.memory()));
   const WHOLE = new Set(['struck', 'seed', 'nextFlash', 'flashes', 'ink', 'pace']);
   let bareNow = world.bared, went = 0;
   // (every tree's fire: how burnt, how frozen, whether it burns and how near to catching it is. All of them, those that cannot be felled too.)
@@ -66,6 +66,12 @@ export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, s
       if (M.breaks.length !== keptNow) { e.keptB = keptNow = M.breaks.length; any = true; }
     }
     for (const key in big) { const s = JSON.stringify(big[key].memory()); if (s !== lastBig[key]) { (e.big ??= {})[key] = [JSON.parse(lastBig[key]), JSON.parse(s)]; lastBig[key] = s; e.size += 900; any = true; } }
+    for (let i = 0; i < actors.length; i++) {
+      const now = JSON.stringify(actors[i].memory()), last = lastActors[i];
+      if (now === last) continue;
+      (e.actors ??= []).push([i, JSON.parse(last), JSON.parse(now)]);
+      lastActors[i] = now; e.size += 64 + 3 * (now.length + last.length); any = true;
+    }
     if (world.bared !== bareNow) { e.bareB = bareNow = world.bared; any = true; }
     for (let i = 1; i < woods.length; i++) {
       const w = woods[i], l = lastFire[i];
@@ -103,9 +109,9 @@ export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, s
     const g = 1 - f;
     // (a great spell, between as it was left and as it was found: its numbers between the two, the rest from the nearer)
     if (e.big && f > 0 && f < 1) for (const key in e.big) { const [a, b] = e.big[key], o = {}; for (const n in b) o[n] = typeof b[n] === 'number' && typeof a[n] === 'number' && !WHOLE.has(n) ? b[n] * g + a[n] * f : f < 0.5 ? b[n] : a[n]; big[key].recall(o); }
-    if (!e.idx) return;
-    const { pos, rot } = M;
-    for (let i = 0; i < e.idx.length; i++) {
+    if (e.actors) for (const [i, a, b] of e.actors) actors[i].restore(f < 0.5 ? b : a);
+    const pos = M?.pos, rot = M?.rot;
+    for (let i = 0; i < (e.idx?.length ?? 0); i++) {
       const k = e.idx[i], p = k * 3, q = k * 4, o = i * 7;
       pos[p] = e.b[o] * g + e.a[o] * f; pos[p + 1] = e.b[o + 1] * g + e.a[o + 1] * f; pos[p + 2] = e.b[o + 2] * g + e.a[o + 2] * f;
       const d = e.a[o + 3] * e.b[o + 3] + e.a[o + 4] * e.b[o + 4] + e.a[o + 5] * e.b[o + 5] + e.a[o + 6] * e.b[o + 6] < 0 ? -1 : 1;
@@ -140,8 +146,8 @@ export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, s
   };
   /** Time is let go: if it was wound back, the world is made to be as it is now drawn. */
   function letGo() {
+    if (wound && frac > 0 && log.length) { const e = log.pop(); bytes -= e.size; undo(e); wt = e.t - e.dt; frac = 0; }
     if (wound && M) {
-      if (frac > 0 && log.length) { const e = log.pop(); undo(e); wt = e.t - e.dt; frac = 0; }
       const vel = new Float32Array(M.count * 3), spin = new Float32Array(M.count * 3), e = log[log.length - 1];
       if (e?.idx && e.dt >= 0.5 / RATE) for (let i = 0; i < e.idx.length; i++) {
         const k = e.idx[i], o = i * 7, a = e.a, b = e.b;
@@ -156,11 +162,19 @@ export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, s
       M.restore(vel, spin, keptNow);
       // (what is written down goes on from here)
       lastPos.set(M.pos); lastRot.set(M.rot); lastTrees = M.trees(); lastSigs = lastTrees.map(sig);
-      lastData.set(data); lastHeat.set(F.heat); lastFuel.set(F.fuel); lastReach.set(F.reach);
-      bytes = log.reduce((s, x) => s + x.size, 0);
     }
     // (a whirlwind or a singularity gone back to has nobody holding it now: it is let go, and ends as it would)
-    if (wound) { if (twister.phase !== 'idle' && twister.phase !== 'lift') twister.release(); if (hole.phase === 'open') hole.release(); for (const key in big) lastBig[key] = JSON.stringify(big[key].memory()); bareNow = world.bared; }
+    if (wound) {
+      if (twister.phase !== 'idle' && twister.phase !== 'lift') twister.release();
+      if (hole.phase === 'open') hole.release();
+      for (const key in big) lastBig[key] = JSON.stringify(big[key].memory());
+      for (let i = 0; i < actors.length; i++) {
+        actors[i].cancel?.();
+        lastActors[i] = JSON.stringify(actors[i].memory());
+      }
+      lastData.set(data); lastHeat.set(F.heat); lastFuel.set(F.fuel); lastReach.set(F.reach);
+      bareNow = world.bared;
+    }
     treeNow.clear();
     releasedOn = on;
     stopAge = 1; releaseAge = 0;
@@ -168,82 +182,7 @@ export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, s
   }
 
   // --- what is seen of it ---
-  // The dial: a clock across the whole sky, a hundred metres up and four hundred across, so that its far side stands
-  // over the horizon when they look level and its middle is overhead. A rim of three rings with sixty marks, every
-  // fifth long; twelve great runes for the hours, in a band that creeps round; a rosette of twelve petals; rings
-  // about a hub; and two hands of light. Stopped, nothing on it moves. Wound back, its hands run backward as fast
-  // as time does, and rings of light run in from its rim to its hub. It brings a dusk of its own with it (the sky
-  // behind it is darkened), so that it is gold against dark by day as well, and not white on white.
-  const flat = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
-  const dial = (radius, height) => {
-    const m = new THREE.Mesh(flat, new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, side: THREE.DoubleSide,
-      blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
-      uniforms: { ...shared(), uOn: { value: 0 }, uWritten: { value: 0 }, uHands: { value: 0 }, uSpin: { value: 0 }, uGold: { value: 0 }, uRipple: { value: 0 }, uReal: { value: 0 } },
-      vertexShader: /* glsl */ `varying vec2 vC; void main() { vC = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-      fragmentShader: /* glsl */ `
-        varying vec2 vC; uniform sampler2D tRunes; uniform float uOn; uniform float uWritten; uniform float uHands; uniform float uSpin; uniform float uGold; uniform float uRipple; uniform float uReal;
-        ` + SIGIL + /* glsl */ `
-        const float TAU = 6.2831853;
-        float hsh(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-        float nz(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(hsh(i), hsh(i + vec2(1.0, 0.0)), f.x), mix(hsh(i + vec2(0.0, 1.0)), hsh(i + vec2(1.0, 1.0)), f.x), f.y); }
-        float hand(vec2 c, float ang, float len, float w, float px) {
-          vec2 d = vec2(cos(ang), sin(ang)); float along = dot(c, d), across = abs(dot(c, vec2(-d.y, d.x))), u = along / len;
-          // a blade, with a lozenge near its point, a bar across it, and a ring for its tail
-          float hw = w * (0.5 - 0.3 * clamp(u, 0.0, 1.0)) + w * 2.2 * max(0.0, 1.0 - abs(u - 0.74) / 0.09);
-          float I = sgLine(across, hw, px) * step(0.0, along) * step(along, len);
-          I = max(I, sgLine(abs(along - len * 0.52), w * 0.35, px) * step(across, w * 2.6));
-          return max(I, sgLine(abs(length(c + d * len * 0.1) - w * 2.4), w * 0.4, px));
-        }
-        void main() {
-          float r0 = length(vC);
-          if (r0 > 1.0) discard;
-          float a = atan(vC.y, vC.x), px = length(fwidth(vC)), I = 0.0;
-          // (drawn by a hand, not turned on a lathe: its rings waver a little)
-          float r = r0 + (nz(vec2(a * 9.0, 1.7)) - 0.5) * 0.007 + (nz(vec2(a * 31.0, 5.3)) - 0.5) * 0.003;
-          // the rim: a heavy ring and a fine one, with the minutes between
-          I += sgLine(abs(r - 0.985), 0.008, px) + sgLine(abs(r - 0.952), 0.004, px);
-          float m60 = abs(fract(a / TAU * 60.0) - 0.5) * r * TAU / 60.0, m12 = abs(fract(a / TAU * 12.0) - 0.5) * r * TAU / 12.0;
-          I += 0.8 * sgLine(m60, 0.0028, px) * step(0.93, r) * step(r, 0.952) + sgLine(m12, 0.007, px) * step(0.918, r) * step(r, 0.975);
-          // a line of small script inside the rim, creeping the other way
-          float as = a - uSpin * 0.6, ks = floor(as / TAU * 72.0), os = as - (ks + 0.5) / 72.0 * TAU;
-          I += 0.85 * sgGlyph(ks * 7.0 + 1.0, vec2(r * sin(os) / 0.05 * 0.5 + 0.5, (r * cos(os) - 0.868) / 0.045)) * step(0.865, r) * step(r, 0.916);
-          I += 0.7 * sgLine(abs(r - 0.86), 0.0028, px);
-          // the hours: twelve runes, each in a ring of its own, on a broken ring
-          float ar = a + uSpin, k = floor(ar / TAU * 12.0), off = ar - (k + 0.5) / 12.0 * TAU;
-          vec2 hc = vec2(r * sin(off), r * cos(off) - 0.772); float hd = length(hc);
-          I += 1.15 * sgGlyph(k * 5.0 + 3.0, vec2(hc.x / 0.1 * 0.5 + 0.5, hc.y / 0.12 + 0.5));
-          I += sgLine(abs(hd - 0.078), 0.0045, px) + 0.6 * sgLine(abs(hd - 0.092), 0.002, px);
-          I += sgLine(abs(r - 0.772), 0.003, px) * step(0.1, hd) * step(0.3, fract(ar / TAU * 36.0 + 0.1));
-          // a toothed ring, as of a wheel in a clock, turning
-          float aw = a - uSpin * 2.0, tooth = step(0.5, fract(aw / TAU * 60.0));
-          I += sgLine(abs(r - (0.668 + 0.014 * tooth)), 0.003, px) + sgLine(abs(fract(aw / TAU * 120.0 + 0.5) - 0.5) * r * TAU / 120.0, 0.0022, px) * step(0.668, r) * step(r, 0.682);
-          I += 0.8 * sgLine(abs(r - 0.648), 0.0028, px);
-          // its middle: the circle every spell of this staff is written with, of twelve sides
-          if (r0 < 0.635) I += sigil(vC / 0.635, 12.0, uSpin * 2.0, uWritten, px / 0.635);
-          // ink: it runs thin in places, and the light in it is not even, and moves
-          float dry = smoothstep(0.16, 0.34, nz(vec2(a * 13.0 + floor(r0 * 50.0) * 3.1, r0 * 26.0)));
-          I *= (0.5 + 0.5 * dry) * (0.8 + 0.4 * nz(vec2(a * 5.0 - uReal * 0.35, r0 * 9.0 + uReal * 0.2)));
-          // (it is written from its rim inward)
-          I *= smoothstep(0.0, 0.14, r0 - (1.0 - uWritten * 1.16));
-          // the hands, last
-          I = max(I, 1.5 * max(hand(vC, uHands, 0.6, 0.011, px), hand(vC, uHands / 12.0 + 2.2, 0.38, 0.014, px)) * smoothstep(0.75, 1.0, uWritten));
-          // wound back: rings of light run in from the rim
-          float rip = fract(uRipple), ring2 = fract(uRipple + 0.5);
-          I += uGold * (0.55 * sgLine(abs(r0 - (1.0 - rip)), 0.006, px) * (1.0 - rip) + 0.55 * sgLine(abs(r0 - (1.0 - ring2)), 0.006, px) * (1.0 - ring2));
-          vec3 gold = mix(vec3(1.0, 0.75, 0.34), vec3(1.0, 0.66, 0.22), uGold) * 1.25;
-          vec3 col = gold * min(I, 1.3) + vec3(1.0, 0.95, 0.85) * max(I - 0.85, 0.0) * 0.5;
-          // its dusk: deepest about its middle, gone at its rim
-          float dusk = 0.62 * (1.0 - smoothstep(0.3, 1.0, r0)) * uOn;
-          // (each stroke covers what is behind it, so that it is gold over bright cloud too, and not gold added to white)
-          gl_FragColor = vec4(col * uOn + vec3(0.012, 0.014, 0.05) * dusk, max(dusk, min(I, 1.0) * 0.92 * uOn));
-        }`,
-    }));
-    m.scale.setScalar(radius); m.userData.h = height; m.visible = false; m.frustumCulled = false; m.renderOrder = 6;
-    scene.add(m);
-    return m;
-  };
-  const dials = [dial(215, 100)];
+  const clock = createTimeClock({ air, scene });
   // (motes that hang in the stopped air: they do not move, so walking among them shows that nothing else does either)
   const MOTES = 280, mp = new Float32Array(MOTES * 3), ms = new Float32Array(MOTES);
   const mg = new THREE.BufferGeometry();
@@ -258,11 +197,11 @@ export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, s
   motes.frustumCulled = false; motes.visible = false; motes.renderOrder = 9;
   scene.add(motes);
 
-  let hands = 0.9, spin = 0, ripple = 0, streak = 0;
-  let warming = 0, on = 0, written = 0, gold = 0, stopAge = 1, releaseAge = 1, releasedOn = 0;
+  let streak = 0;
+  let warming = 0, on = 0, gold = 0, stopAge = 1, releaseAge = 1, releasedOn = 0;
   const cues = [];
 
-  function stop(feet) {
+  function stop(feet, dir) {
     // (what has happened since the last entry is written down first, the ground with it, so that nothing is left out of what can be gone back over)
     since = CELLS_EVERY; note(Math.max(acc, 1e-3)); acc = 0;
     phase = 'still'; frac = 0; speed = 0; wound = false; backFor = 0; most = Math.max(1, log.length);
@@ -272,8 +211,7 @@ export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, s
       mp[i * 3] = x; mp[i * 3 + 1] = world.ground(x, z) + 0.2 + 5.5 * Math.random() ** 1.6; mp[i * 3 + 2] = z; ms[i] = Math.random();
     }
     mg.attributes.position.needsUpdate = true; mg.attributes.seed.needsUpdate = true;
-    for (const m of dials) m.position.set(feet.x, feet.y + m.userData.h, feet.z);
-    written = 0;
+    clock?.place(feet, dir);
     cues.push('stop');
   }
 
@@ -299,10 +237,10 @@ export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, s
     get bytes() { return bytes; },
 
     /** The button, each frame, while this spell is in hand. */
-    hold(down, dt, feet) {
+    hold(down, dt, feet, tip, dir) {
       if (down && !pressed) {
         pressed = true; heldFor = 0;
-        if (phase === 'idle') { stop(feet); fresh = true; } else fresh = false;
+        if (phase === 'idle') { stop(feet, dir); fresh = true; } else fresh = false;
       } else if (!down && pressed) {
         pressed = false;
         // (a press that wound time back leaves it stopped; only a short press of its own lets it go)
@@ -318,7 +256,13 @@ export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, s
     /** Another spell is taken in hand: time is let go. */
     /** What has been written down is thrown away, and nothing is written for a moment: the world has been put back
      *  as it first was, and there is nothing before that to go back to. */
-    forget(secs = 2.5) { pressed = false; if (phase !== 'idle') letGo(); log = []; bytes = 0; forgetting = secs; since = CELLS_EVERY; },
+    forget(secs = 2.5) {
+      pressed = false; cues.length = 0;
+      if (phase !== 'idle') { letGo(); cues.push('go'); }
+      clock?.clear();
+      on = gold = streak = releasedOn = 0; releaseAge = stopAge = 1;
+      log = []; bytes = 0; forgetting = secs; since = CELLS_EVERY;
+    },
     end() { pressed = false; if (phase !== 'idle') { letGo(); cues.push('go'); } },
 
     /** Before the world is drawn: if time is being wound back, the world is put back by so much. */
@@ -332,10 +276,10 @@ export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, s
         // (a stretch in which nothing happened is not waited through: time goes straight to the last thing that did)
         const top = log[log.length - 1];
         if (top && wt > top.t + 0.12) { by += wt - top.t - 0.12; wt = top.t + 0.12; }
-        while (log.length && wt <= log[log.length - 1].t - log[log.length - 1].dt) undo(log.pop());
+        while (log.length && wt <= log[log.length - 1].t - log[log.length - 1].dt) { const e = log.pop(); bytes -= e.size; undo(e); }
         frac = 0;
         if (!log.length) { phase = 'still'; speed = 0; cues.push('still'); }
-        else { const e = log[log.length - 1]; if (wt < e.t) { frac = Math.min(1, (e.t - wt) / e.dt); if (M) put(e, frac); } }
+        else { const e = log[log.length - 1]; if (wt < e.t) { frac = Math.min(1, (e.t - wt) / e.dt); put(e, frac); } }
         went = by;
       }
       // what is seen
@@ -343,15 +287,13 @@ export function createTime({ air, world, fx, fire, ruin, blast, hole, twister, s
       stopAge = Math.min(1, stopAge + dt);
       releaseAge = Math.min(1, releaseAge + dt);
       on = phase === 'idle' ? releasedOn * (1 - THREE.MathUtils.smoothstep(releaseAge, 0.05, RELEASE_TRANSITION)) : Math.min(1, stopAge / STOP_TRANSITION);
-      gold = THREE.MathUtils.clamp(gold + dt * (winding ? 5 : -5), 0, 1);
-      if (winding) written = Math.min(1, written + dt * 2.6);
-      // (its hands run back as far as time has; its band of hours creeps; rings of light run in while it is wound)
-      hands -= went * 1.15; spin += went * 0.1; if (winding) ripple += dt * 0.75;
+      const goldTarget = phase === 'still' ? 0.72 : winding ? 1 : 0;
+      gold += (goldTarget - gold) * Math.min(1, dt * 2.8);
       if (winding) streak += (0.5 + 0.17 * speed - streak) * Math.min(1, dt * 6);
       else streak = Math.max(0, streak - dt * 4);
       const warmingNow = warming > 0;
       if (warmingNow) warming--;
-      dials.forEach((m) => { m.visible = gold > 0 || warmingNow; const u = m.material.uniforms; u.uOn.value = gold; u.uWritten.value = written; u.uHands.value = hands; u.uSpin.value = spin; u.uGold.value = gold; u.uRipple.value = ripple; u.uReal.value = ripple; });
+      clock?.update(dt, phase, stopAge, releaseAge, speed, warmingNow);
       const motesOn = phase === 'idle' ? on : THREE.MathUtils.smoothstep(stopAge, 0.23, STOP_TRANSITION);
       motes.visible = motesOn > 0 || warmingNow; motes.material.uniforms.uOn.value = motesOn * 0.8;
     },

@@ -10,7 +10,7 @@ Staff magic in a painted meadow, in two ways.
 - **The duel:** one wizard against one, with another player on Patch (a friend by a link, or a quick match) or
   against a rival the game makes. Lightning, fire, a ward, a wall of stone, an explosion, frost and a dash; best of
   three rounds.
-- **The sandbox:** alone, with eleven spells, from a fire bolt to a tornado, a black hole, the stopping and winding
+- **The sandbox:** alone, with fourteen spells, from a fire bolt to a tornado, a black hole, the stopping and winding
   back of time, the Cleave, a line drawn across the view that cuts everything along it, and Gather, which stands
   a bead before the sun and draws the meadow up to it into a ball of rock that falls when it is let go, and Zenith,
   which makes a sun over the staff, carries whoever cast it into the sky and is thrown at where they look; a hamlet whose
@@ -49,12 +49,15 @@ The sandbox:
 | --- | --- | --- |
 | Move, look | WASD, mouse | left stick, right stick |
 | Cast (hold for more) | left button | right trigger |
-| Change spell | 1 to 0 and -, or the wheel | shoulders |
+| Change spell | 1 to 0, -, =, [ and ], or the wheel | shoulders |
 | Dash (upward with jump held) | Shift | right one of the four |
 | Sprint, jump | Shift held on, Space | press the left stick, bottom button |
 | The Cleave (spell 9) | click to stop time, then drag a line and let go; right button to put it away | right trigger, then right trigger held and the right stick; left trigger |
 | Gather (spell 0) | face the sun and hold; let go and it falls | right trigger held; let go |
 | Zenith (the - key) | hold: a sun grows, then you are carried up; look where it should go and let go | right trigger held; aim with the right stick; let go |
+| Ward (=) | hold left mouse and paint connected hexagons in front of you; let go to place the shield | right trigger held; aim with the right stick; let go |
+| Purple ([) | hold to charge; let go to fire straight ahead | right trigger held; let go |
+| Malevolent Shrine (]) | hold to charge, release to open; press again to close | right trigger |
 | Reset the meadow | R | hold the top one of the four |
 | Pause | P | Start |
 
@@ -134,7 +137,8 @@ Node 20 or later. `dist/` is what is published: `index.html` at its top, every p
 | `src/menu.js`, `src/pads.js`, `src/music.js` | the menus, a controller's marks, the title's music, Gather's choir and Zenith's anthem |
 | `src/quality.js` | the measures of quality (low, medium, high) and what each is made of; `regrade` and `findGrade` in `src/main.js` change it and find it |
 | `src/meadow/world.js`, `src/structures.js` | the meadow, its trees, and the hamlet built piece by piece; `world.dig`, `gash` and `cap` are the ground being dug, a ravine cut and a hilltop taken off; `world.slide` moves what was taken off, as blocks worked out by hand, not by the engine; grass rides them (`PLACE` in `src/grass.js`) |
-| `src/spells.js` | casting; `blast.js`, `hole.js`, `twister.js`, `cleave.js`, `gather.js`, `zenith.js`, `giant.js` are the explosion, the singularity, the tornado, the Cleave, Gather, Zenith, and the Colossus (a twelfth spell, not finished: a giant who brings his staff down; only with `?colossus` in the address) |
+| `src/spells.js` | casting; `blast.js`, `hole.js`, `twister.js`, `cleave.js`, `gather.js`, `zenith.js`, `ward-brush.js`, `purple.js`, and `shrine.js` implement the explosion, singularity, tornado, Cleave, Gather, Zenith, drawn ward, Purple, and Malevolent Shrine |
+| `src/giant.js`, `src/landmarks.js` | the sleeping Colossus boss and the destructible sandbox landmarks |
 | `src/time.js` | the spell of time: what is written down as the world runs, and how it is put back |
 | `src/fire.js`, `src/flames.js`, `src/billows.js`, `src/fx.js` | fire that spreads, its flames, an explosion's billows, and every particle |
 | `src/ruin.js`, `src/physics/`, `vendor/three-avbd` | destruction: what breaks, the engine that works it out, and what rests until it is touched; where the ground is dug its solid floor is laid again as tiles (`relay`), and sods and clods are thrown out as pieces (`heave`) |

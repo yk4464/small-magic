@@ -13,10 +13,12 @@
 //
 // Inside `plan` the measures are the physics' own: x east, y north (the meadow's z, the other way about), z up.
 import { Builder, frame, len, lerp3, norm, sub } from './physics/builder.ts';
+import { addLandmarks, LANDMARK_SITES } from './landmarks.js';
 
 const S2 = Math.SQRT1_2;
 /** Where each stands (x, z). */
-export const SITES = { keep: [-22, 17], cottage: [-10, 30], mill: [22.5, 20.5], abbey: [27, 42] };
+const HAMLET_SITES = { keep: [-22, 17], cottage: [-10, 30], mill: [22.5, 20.5], abbey: [27, 42] };
+export const SITES = { ...HAMLET_SITES, ...LANDMARK_SITES };
 /** Ground made level: about (x, z), so far each way, easing back into the meadow over `fall`. Those of one group lie at one height. */
 export const PADS = [
   { name: 'keep', group: 'west', x: -22, z: 19.9, hx: 6.4, hz: 7.4, fall: 4.5 },
@@ -304,6 +306,10 @@ export function plan(gnd, trees = [], parts = []) {
     for (const [x, y, w] of [[2.4, -3.4, 0.7], [3.9, -1.3, 0.7], [5.3, -3.6, 0.7], [1.0, -0.6, 1.1], [5.6, -0.9, 0.7], [-2.2, -0.4, 2], [4.4, -4.3, 0.7], [7.0, -3.0, 1.1]]) s.box('stone', x, y, 0, x + (w > 1.5 ? 1.4 : 0.7), y + (w > 1.5 ? 0.6 : 0.7), w > 1.5 ? 0.5 : w > 1 ? 0.5 : 0.8, { role: w > 1.5 ? 'ashlar' : 'drum', manual: true });
   }
 
+  const firstLandmark = b.pieces.length;
+  addLandmarks(b, gnd, floors);
+  const landmarkGround = b.pieces.slice(firstLandmark).filter((p) => p.mat === 'ground');
+
   // ============================================================================================================ the trees
   // Of each tree only its trunk is here, a piece for every stretch of it along its own line, and each is held fast where it stands: a thing to be struck, to stop what is
   // thrown at it. A tree is not moved by the physics (trees.js does that, by rule). When a tree is destroyed these are let go, and are then logs like any other timber.
@@ -323,19 +329,33 @@ export function plan(gnd, trees = [], parts = []) {
   // What falls must land on something: squares of ground five metres across, each as high as the meadow is there.
   b.group = 'ground';
   const T = 5, seen = new Set();
-  for (const [wx, wz] of Object.values(SITES)) for (let i = Math.floor((wx - 24) / T); i <= Math.floor((wx + 24) / T); i++) for (let j = Math.floor((wz - 24) / T); j <= Math.floor((wz + 24) / T); j++) {
+  const localGround = (x, z, size, top) => {
+    for (const p of landmarkGround) {
+      if (Math.abs(p.pos[0] - x) >= (p.size[0] + size) / 2 || Math.abs(-p.pos[1] - z) >= (p.size[1] + size) / 2) continue;
+      top = Math.min(top, p.pos[2] + p.size[2] / 2);
+    }
+    return top;
+  };
+  const patches = [
+    ...Object.values(HAMLET_SITES).map(([x, z]) => [x, z, 24, 24]),
+    ...Object.entries(LANDMARK_SITES).map(([name, [x, z]]) => [x, z, 13, name === 'aqueduct' ? 21 : 13]),
+  ];
+  for (const [wx, wz, rx, rz] of patches) for (let i = Math.floor((wx - rx) / T); i <= Math.floor((wx + rx) / T); i++) for (let j = Math.floor((wz - rz) / T); j <= Math.floor((wz + rz) / T); j++) {
     if (seen.has(i + ',' + j)) continue;
     seen.add(i + ',' + j);
-    const top = gnd((i + 0.5) * T, (j + 0.5) * T) - 0.08;
+    const x = (i + 0.5) * T, z = (j + 0.5) * T;
+    const top = localGround(x, z, T, gnd(x, z) - 0.08);
     b.span('ground', [i * T, -(j + 1) * T, top - 6], [(i + 1) * T, -j * T, top], { fixed: true, manual: true, role: 'ground' });
   }
   // (and further off, wherever anything may be thrown or a tree may fall, in broader squares)
   const T2 = 8;
   for (let i = Math.floor(-92 / T2); i <= Math.floor(92 / T2); i++) for (let j = Math.floor(-96 / T2); j <= Math.floor(88 / T2); j++) {
     const cx = (i + 0.5) * T2, cz = (j + 0.5) * T2;
-    if (Math.hypot(cx, cz + 4) > 94 || Object.values(SITES).some(([wx, wz]) => Math.abs(cx - wx) < 20 && Math.abs(cz - wz) < 20)) continue;
+    if (Math.hypot(cx, cz + 4) > 94) continue;
+    if (patches.some(([wx, wz, rx, rz]) => Math.abs(cx - wx) < rx - 4 && Math.abs(cz - wz) < rz - 4)) continue;
     // (never higher than the lowest of the meadow there: on a slope a square at its middle's height would bury the foot of whatever stands on it)
     let top = 1e9; for (let u = 0; u <= 1; u += 0.5) for (let v = 0; v <= 1; v += 0.5) top = Math.min(top, gnd((i + u) * T2, (j + v) * T2)); top -= 0.1;
+    top = localGround(cx, cz, T2, top);
     b.span('ground', [i * T2, -(j + 1) * T2, top - 6], [(i + 1) * T2, -j * T2, top], { fixed: true, manual: true, role: 'ground' });
   }
   // (and far under all of it, one floor: whatever slips through the ground where it has been dug comes to rest there, out of sight, and the physics can rest too)

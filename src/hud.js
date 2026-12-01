@@ -54,6 +54,9 @@ const EMBLEMS = {
   ],
   // a funnel: bands of it, narrowing and leaning as they go down
   tornado: [{ d: 'M-9 -8 Q0 -5.4 9 -8 M-7 -4.2 Q0.4 -1.8 7.4 -4.4 M-4.6 -0.4 Q0.8 1.6 5.6 -0.6 M-2.4 3.4 Q1 5 4 3.2 M-0.4 7 Q1.2 8.2 2.6 7' }],
+  ward: [{ d: 'M0-9 4-6.7 4-2 0 .3-4-2-4-6.7ZM-4-2 0 .3 0 5-4 7.3-8 5-8 .3ZM4-2 8 .3 8 5 4 7.3 0 5 0 .3Z' }],
+  purple: [{ d: 'M-9 3Q-6-9 4-7Q11-5 5 2Q2 5-2 3M9-3Q6 9-4 7Q-11 5-5-2Q-2-5 2-3' }, { d: 'M0-3 2.1 0 0 3-2.1 0Z', fill: true }],
+  shrine: [{ d: 'M-10-4Q-4-4 0-9Q4-4 10-4M-7-1H7M-5-3V7M5-3V7M-8 7H8M-3 5 3 0M-2 0 2 5' }],
 };
 
 const el = (tag, at, to) => { const e = document.createElementNS(NS, tag); for (const k in at) e.setAttribute(k, at[k]); to?.appendChild(e); return e; };
@@ -64,7 +67,7 @@ export function spellBar(box, spells, art = 'ui/') {
   box.innerHTML = '';
   const row = document.createElement('div'); row.className = 'row'; box.appendChild(row);
   const name = document.createElement('div'); name.className = 'name'; box.appendChild(name);
-  const items = spells.map((s, i) => {
+  const items = spells.map((s) => {
     const it = document.createElement('div');
     it.className = 'spell'; it.style.setProperty('--c', s.colour);
     const svg = el('svg', { viewBox: '-20 -20 40 40' }, null);
@@ -78,13 +81,15 @@ export function spellBar(box, spells, art = 'ui/') {
     for (const p of EMBLEMS[s.key] ?? []) el('path', { d: p.d, class: p.fill ? 'full' : p.dark ? 'dark' : p.thin ? 'thin' : '' }, g);
     it.appendChild(svg);
     // The painted medallion, over what is drawn here. If its picture is not there, the drawn one stands in for it.
-    const img = document.createElement('img');
-    img.alt = ''; img.draggable = false; img.decoding = 'async';
-    img.addEventListener('load', () => it.classList.add('painted'));
-    img.addEventListener('error', () => img.remove());
-    img.src = `${art}${i + 1}.webp`;
-    it.appendChild(img);
-    const key = document.createElement('i'); key.textContent = i === 10 ? '-' : i === 11 ? '=' : i + 1; it.appendChild(key);
+    if (s.art) {
+      const img = document.createElement('img');
+      img.alt = ''; img.draggable = false; img.decoding = 'async';
+      img.addEventListener('load', () => it.classList.add('painted'));
+      img.addEventListener('error', () => img.remove());
+      img.src = `${art}${s.art}.webp`;
+      it.appendChild(img);
+    }
+    const key = document.createElement('i'); key.textContent = s.shortcut; it.appendChild(key);
     row.appendChild(it);
     return it;
   });

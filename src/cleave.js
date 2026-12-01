@@ -48,7 +48,7 @@ const WIDE = 14, PUNCH = 15;
 
 const V = () => new THREE.Vector3();
 
-export function createCleave({ air, world, ruin, fx, scene, camera, heard }) {
+export function createCleave({ air, world, ruin, fx, scene, camera, giant = null, heard }) {
   const U = air.uniforms;
   U.uCut.value.set(0, 1, 0, -1e4); U.uCutGlow.value.set(0, SEAM_W, 0, 0);
 
@@ -242,6 +242,14 @@ export function createCleave({ air, world, ruin, fx, scene, camera, heard }) {
     const down = tmp2.set(0, -1, 0).addScaledVector(nu, nu.y);
     const slide = down.length() > 0.3 ? down.normalize() : along(1, V()).sub(along(0, V())).addScaledVector(nu, -0).normalize();
     const r = ruin?.cleave?.({ eye, n: nu, e1, e2, theta, reach: REACH, slide }) ?? { welds: 0, pieces: 0, trees: 0 };
+    if (giant) {
+      const body = V().subVectors(giant.centre, eye);
+      const angle = Math.atan2(body.dot(e2), body.dot(e1));
+      const edge = Math.asin(Math.min(1, giant.radius / Math.max(1, body.length())));
+      if (body.length() <= REACH + giant.radius && angle >= -edge && angle <= theta + edge && Math.abs(body.dot(nu)) <= giant.radius) {
+        giant.damage(44, giant.centre);
+      }
+    }
     // (the sheet and the way down it, kept: what they were worked out in is used again below)
     const sheetN = nu.clone(), sheetWay = slide.clone();
     Object.assign(stats, r);

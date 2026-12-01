@@ -1,254 +1,790 @@
-// The Colossus: a giant written in light behind whoever casts it, who does as they do.
-//
-// Held, he is written up out of the ground behind you, your own shape many times your size, his arms going up as
-// yours do, and a staff of light as long as a tower comes to be between his hands. He turns as you turn. Let go, he
-// brings it down the way you face, and where its head lands the ground is broken: a hole, and a rent running on
-// from it, the earth of both thrown up, and whatever stood under the staff's length crushed. Then he goes as he
-// came, from the ground up.
-//
-// While he stands the eye is taken back and up behind him, so that he, you and what is struck are all in it.
 import * as THREE from 'three';
-import { AIR, GROUND } from './air.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { AIR, shadowed } from './air.js';
+import { SITES } from './structures.js';
 
-const V = () => new THREE.Vector3();
-/** His size (yours, so many times); how far behind you he stands; his staff's length, and how much of it is behind his hands (m). */
-const SCALE = 14, BACK = 7, LONG = 33, BUTT = 5;
-/** Seconds: to write him; for the staff to come down; that he stands after; and how long before he is done he begins to go. */
-const RISE = 1.3, SWING = 0.4, AFTER = 2.4, GO = 1.5;
-/** How the staff stands before the blow: degrees up from level, past upright. */
-const RAISED = 112;
+const { clamp, lerp } = THREE.MathUtils;
+const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+const UP = V(0, 1, 0), TAU = Math.PI * 2;
+const ease = (v) => (v = clamp(v, 0, 1), v * v * (3 - 2 * v));
+const HEALTH = 100, RADIUS = 3.15, WAKE_RANGE = 16, LEASH = 22;
+const ATTACKS = [
+  { kind: 'smash', windup: 1.28, strike: 0.34, recover: 1.58, energy: 1.1, range: 11.5 },
+  { kind: 'sweep', windup: 1.03, strike: 0.48, recover: 1.26, energy: 0.76, range: 10.8 },
+  { kind: 'quake', windup: 1.35, strike: 0.78, recover: 1.32, energy: 0.64, range: 11.6 },
+];
+const SWEEP_ANGLE = 1.16, SWEEP_RADIUS = 10.8, QUAKE_RADIUS = 11.6, SMASH_RADIUS = 2.7;
+const SWEEP_TRACK = [1, 0.86, 0.72, 0.58, 0.44, 0.30], SMASH_TRACK = [1, 0.80];
 
-export function createGiant({ air, world, scene, fx, ruin, wizards, heard }) {
-  const U = air.uniforms, figure = wizards?.giant?.(SCALE) ?? null, B = figure?.moment ?? { low: 0.25, high: 1.05, to: 2.25 };
-  const tall = 1.8 * SCALE;
+function makeFigure(air, root) {
+  const glow = { value: 0 }, flash = { value: 0 };
+  const stone = shadowed(air, {
+    key: 'giant-stone',
+    vertexPars: `
+      attribute vec3 rockTint; attribute float mineral;
+      varying vec3 vStone, vTint, vWorld, vStoneN; varying float vMineral;
+    `,
+    vertex: `
+      vec3 transformed = position;
+      vStone = position; vTint = rockTint; vMineral = mineral;
+      vWorld = (modelMatrix * vec4(position, 1.0)).xyz;
+      vStoneN = transformDirectionByInverseViewMatrix(normalMatrix * normal, viewMatrix);
+    `,
+    fragmentPars: `
+      uniform float gWake, gFlash;
+      varying vec3 vStone, vTint, vWorld, vStoneN; varying float vMineral;
+    `,
+    fragment: `
+      vec3 n = normalize(vStoneN), p = vStone + vTint * 19.0;
+      float coarse = aNoise3(p * 1.75), grain = aNoise3(p * 12.0);
+      float seam = abs(sin(p.y * 6.9 + p.x * 3.1 - p.z * 1.7 + coarse * 3.0));
+      float split = (1.0 - smoothstep(0.025, 0.17, seam)) * smoothstep(0.41, 0.68, coarse);
+      float lichen = smoothstep(0.56, 0.78, coarse) * smoothstep(-0.16, 0.84, n.y);
+      vec3 alb = mix(vTint * (0.65 + 0.48 * coarse + 0.29 * grain), vec3(0.20, 0.24, 0.095), lichen * 0.48);
+      alb *= 1.0 - 0.58 * split;
+      float sky = 0.4 + 0.6 * max(0.0, n.y);
+      vec3 c = lit(alb, max(0.0, dot(n, uSun)) * outgoingLight.g, sky) + alb * lamps(vWorld);
+      c += alb * vec3(0.32, 0.27, 0.20) * dot(uSunCol, vec3(0.333));
+      c += split * (0.06 + vMineral * 0.26) * gWake * vec3(0.80, 0.26, 0.045);
+      c += vMineral * gWake * (0.66 + 0.48 * grain) * vec3(2.4, 0.93, 0.22);
+      c += gFlash * vec3(0.35, 0.14, 0.055);
+      gl_FragColor = vec4(air(c, vWorld), 1.0);
+    `,
+  });
+  const compile = stone.onBeforeCompile;
+  stone.onBeforeCompile = (shader) => {
+    compile(shader);
+    Object.assign(shader.uniforms, { gWake: glow, gFlash: flash });
+  };
+  let seed = 52;
+  const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  const tones = ['#65635c', '#999282', '#454440', '#554e3b', '#b9a271'].map((c) => new THREE.Color(c));
+  const shapes = new Map();
+  const joint = (parent, x = 0, y = 0, z = 0) => {
+    const group = new THREE.Group();
+    group.position.set(x, y, z);
+    parent.add(group);
+    return group;
+  };
+  // 每块石片的八个角各有缺口，端面和斜边用同一套矿纹。
+  function plate(parent, x, y, z, w, h, d, tone = 0, pitch = 0, yaw = 0, roll = 0, mineral = 0) {
+    const vertices = [], indices = [];
+    const outline = [[-0.30, -0.5], [0.29, -0.5], [0.5, -0.27], [0.5, 0.30],
+      [0.29, 0.5], [-0.29, 0.5], [-0.5, 0.29], [-0.5, -0.29]];
+    for (let ring = 0; ring < 4; ring++) {
+      const inset = ring === 0 || ring === 3 ? 0.69 : 1;
+      const level = [-0.5, -0.29, 0.29, 0.5][ring];
+      for (const [u, v] of outline) vertices.push(
+        (u * inset + (random() - 0.5) * 0.105) * w,
+        (level + (random() - 0.5) * 0.075) * h,
+        (v * inset + (random() - 0.5) * 0.105) * d,
+      );
+    }
+    for (let r = 0; r < 3; r++) for (let i = 0; i < 8; i++) {
+      const a = r * 8 + i, b = r * 8 + (i + 1) % 8;
+      indices.push(a, a + 8, b, b, a + 8, b + 8);
+    }
+    for (let i = 1; i < 7; i++) indices.push(0, i, i + 1, 24, 25 + i, 24 + i);
+    const indexed = new THREE.BufferGeometry();
+    indexed.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+    indexed.setIndex(indices);
+    const geo = indexed.toNonIndexed();
+    indexed.dispose();
+    geo.rotateX(pitch).rotateY(yaw).rotateZ(roll).translate(x, y, z);
+    geo.computeVertexNormals();
+    const pos = geo.attributes.position, tint = new Float32Array(pos.count * 3), ore = new Float32Array(pos.count).fill(mineral);
+    const base = tones[tone].clone().multiplyScalar(0.89 + random() * 0.22);
+    for (let i = 0; i < pos.count; i++) tint.set([base.r, base.g, base.b], i * 3);
+    geo.setAttribute('rockTint', new THREE.BufferAttribute(tint, 3));
+    geo.setAttribute('mineral', new THREE.BufferAttribute(ore, 1));
+    if (!shapes.has(parent)) shapes.set(parent, []);
+    shapes.get(parent).push(geo);
+  }
+  const hips = joint(root, 0, 4.35);
+  const spine = joint(hips, 0, 0.85);
+  const head = joint(spine, 0, 3.42, 0.63);
+  plate(hips, 0, 0, 0, 3.25, 1.5, 2.2, 2);
+  plate(hips, 0, -0.22, 1.05, 1.24, 1.58, 0.65, 1, -0.12, 0, 0.16);
+  plate(spine, 0, 0.47, -0.08, 2.48, 1.86, 1.97, 2);
+  plate(spine, 0, 1.78, 0.03, 3.95, 2.42, 2.45);
+  plate(spine, 0, 1.8, 1.19, 1.08, 1.4, 0.43, 2, 0, 0, 0.76);
+  plate(spine, 0, 1.78, 1.42, 0.28, 0.83, 0.12, 4, 0, 0, 0.72, 0.7);
+  plate(spine, 0, 3.08, 0.20, 1.3, 0.78, 1.43, 2);
+  plate(head, 0, 0.63, 0.11, 1.81, 1.82, 1.64, 2, 0.14);
+  plate(head, 0, 0.08, 0.65, 1.36, 0.58, 0.78, 1, -0.11);
+  plate(head, 0, 0.54, 0.98, 0.36, 0.93, 0.40, 1, 0.28);
+  for (const side of [-1, 1]) {
+    plate(spine, side * 1.12, 1.98, 1.18, 1.45, 1.62, 0.68, 1, 0.16, side * 0.28, side * -0.35);
+    plate(spine, side * 0.93, 0.83, 1.02, 1.15, 0.6, 0.45, 0, 0, 0, side * -0.27);
+    plate(spine, side * 0.64, 2.25, -1.17, 1.06, 2.65, 0.55, 1, -0.17, 0, side * -0.15);
+    plate(head, side * 0.51, 0.76, 0.91, 0.69, 0.44, 0.23, 2, 0, side * 0.13, side * -0.20);
+    plate(head, side * 0.49, 0.73, 1.06, 0.51, 0.11, 0.11, 4, 0, side * 0.14, side * -0.20, 1);
+    plate(head, side * 0.52, 0.96, 0.96, 0.93, 0.40, 0.55, 1, 0, side * 0.21, side * -0.16);
+    plate(head, side * 0.81, side > 0 ? 1.43 : 1.23, -0.04, 0.58,
+      side > 0 ? 1.22 : 0.88, 0.86, 1, -0.43, 0, side * -0.43);
+    plate(spine, side * 1.83, 2.55, -0.45, 1.50, 0.86, 1.91, 3, 0.25, 0, side * -0.35);
+  }
+  const limbs = [-1, 1].map((side) => {
+    const upper = joint(root), lower = joint(root), palm = joint(root);
+    const thigh = joint(root), shin = joint(root), foot = joint(root);
+    plate(upper, 0, -0.98, 0, 1.32, 2.57, 1.46, 2);
+    plate(upper, side * 0.30, -0.18, -0.05, 2.16, 1.55, 2.38, 0, 0.10, side * 0.14, side * -0.38);
+    plate(upper, side * 0.65, 0.35, -0.28, 1.06, 1.54, 1.53, 1, -0.29, side * 0.26, side * -0.38);
+    plate(upper, side * 0.38, -0.22, 0.91, 1.43, 0.48, 0.44, 3, 0.32, 0, side * -0.33);
+    plate(lower, 0, -0.84, 0, 1.43, 2.01, 1.39, 0, 0.03, 0, side * 0.1);
+    plate(lower, side * 0.29, -0.89, 0.62, 0.98, 1.52, 0.47, 1, 0.07, 0, side * 0.19);
+    plate(palm, 0, -0.02, 0, 1.02, 0.82, 1.0, 2);
+    for (let i = 0; i < 3; i++) plate(palm, (i - 1) * 0.28, -0.19, 0.37, 0.25, 0.64, 0.38, 1);
+    plate(thigh, 0, -0.93, 0, 1.56, 2.22, 1.68, 2);
+    plate(thigh, 0, -1.05, 0.58, 1.36, 1.52, 0.87, 0, -0.04, 0, side * 0.09);
+    plate(shin, 0, -0.95, 0, 1.45, 2.18, 1.56, 0);
+    plate(shin, 0, -0.29, 0.67, 1.37, 1.12, 0.88, 1, -0.28);
+    plate(foot, 0, -0.20, 0.41, 1.57, 0.74, 2.2, 2);
+    plate(foot, side * 0.34, -0.23, 1.31, 0.77, 0.63, 0.78, 1);
+    plate(foot, side * -0.29, -0.22, 1.35, 0.62, 0.55, 0.82, 0);
+    return { upper, lower, palm, thigh, shin, foot };
+  });
+  const staff = joint(root);
+  plate(staff, 0, 2.48, 0, 0.52, 9.13, 0.59, 2);
+  for (const y of [-1.94, -1.37, 1.33, 3.28, 5.06, 6.14]) plate(staff, 0, y, 0, 0.76, 0.43, 0.77, 3, 0, y * 0.6);
+  plate(staff, 0, 6.89, 0, 1.56, 2.04, 1.27, 0, 0, 0.15);
+  plate(staff, 0.32, 7.42, 0.08, 1.19, 1.74, 1.23, 1, -0.27, -0.22, -0.31);
+  plate(staff, -0.51, 7.49, 0.09, 0.82, 1.84, 1.18, 1, 0.14, 0.19, 0.40);
+  plate(staff, -0.07, 7.42, 0.53, 0.51, 0.86, 0.32, 4, 0.05, 0.1, -0.15, 0.88);
+  plate(staff, -0.07, 7.42, -0.54, 0.51, 0.86, 0.32, 4, -0.05, -0.1, 0.15, 0.88);
 
-  // ---- his staff: a line of light from its foot to its head, always turned to the eye; and the sweep of it as it comes down ----
-  const SEG = 24, sp = [], si = [];
-  for (let i = 0; i <= SEG; i++) sp.push(i / SEG, -1, 0, i / SEG, 1, 0);
-  for (let i = 0; i < SEG; i++) { const a = i * 2; si.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
-  const sg = new THREE.BufferGeometry();
-  sg.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3)); sg.setIndex(si);
-  const own = { uA: { value: V() }, uB: { value: V() }, uPower: { value: 0 }, uShown: { value: 1 } };
-  const shaft = new THREE.Mesh(sg, new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, side: THREE.DoubleSide,
-    uniforms: { ...Object.fromEntries(Object.keys(U).map((k) => [k, U[k]])), ...own },
+  for (const [parent, geometries] of shapes) {
+    const mesh = new THREE.Mesh(mergeGeometries(geometries), stone);
+    mesh.castShadow = mesh.receiveShadow = true;
+    parent.add(mesh);
+    for (const geo of geometries) geo.dispose();
+  }
+  return { hips, spine, head, limbs, staff, glow, flash };
+}
+
+function makeWarning(air, scene) {
+  const uniforms = { ...air.uniforms, gWarn: { value: new THREE.Vector4() } };
+  const material = new THREE.ShaderMaterial({
+    uniforms, transparent: true, depthWrite: false, side: THREE.DoubleSide,
     vertexShader: AIR + /* glsl */ `
-      uniform vec3 uA; uniform vec3 uB; varying vec2 vUv;
+      uniform vec4 gWarn; varying vec2 vMark; varying vec3 vMarkWorld;
       void main() {
-        float t = position.x; vec3 p = mix(uA, uB, t), along = normalize(uB - uA), across = normalize(cross(along, cameraPosition - p) + vec3(0.0, 1e-5, 0.0));
-        // (broadest at its head, where it is a great knot of light)
-        float wide = 0.85 + 1.6 * smoothstep(0.86, 0.97, t) * (1.0 - smoothstep(0.97, 1.0, t));
-        p += across * position.y * wide;
-        vUv = vec2(position.y, t);
-        gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
-      }`,
-    fragmentShader: AIR + GROUND + /* glsl */ `
-      uniform float uPower; uniform float uShown; varying vec2 vUv;
-      void main() {
-        float u = abs(vUv.x), v = vUv.y;
-        // (it comes to be from his hands outward, both ways)
-        if (abs(v - ${(BUTT / LONG).toFixed(3)}) > uShown) discard;
-        float heart = 1.0 - smoothstep(0.1, 0.19, u), glow = exp(-u * u * 9.0);
-        // runes written along it, and beads of light that run to its head
-        float g = v * ${(LONG / 1.5).toFixed(1)}, id = floor(aHash(vec2(floor(g), 3.0)) * 31.99);
-        float rune = u < 0.34 ? 0.0 : texture2D(tRunes, (vec2(mod(id, 8.0), 3.0 - floor(id / 8.0)) + vec2(fract(g), fract((u - 0.34) * 2.3))) / vec2(8.0, 4.0)).r * step(u, 0.77);
-        float bead = pow(0.5 + 0.5 * sin(v * 60.0 - uNow * 22.0), 12.0);
-        vec3 gold = vec3(1.0, 0.6, 0.13), pale = vec3(1.0, 0.92, 0.66);
-        float light = max(max(heart, glow * 0.75), rune * 0.9), shade = (1.0 - smoothstep(0.42, 0.62, u)) * 0.55;
-        vec3 c = mix(gold * 1.2, pale * (2.0 + 1.6 * bead), heart);
-        c = mix(vec3(0.11, 0.06, 0.15), c, clamp(light * 1.6, 0.0, 1.0));
-        float ends = smoothstep(0.0, 0.03, v) * (1.0 - smoothstep(0.985, 1.0, v));
-        gl_FragColor = vec4(c, max(light, shade) * ends * clamp(uPower, 0.0, 1.0));
-      }`,
-  }));
-  shaft.frustumCulled = false; shaft.renderOrder = 33; shaft.visible = false;
-  // (the sweep: the sheet of air the staff has just come down through, from where it was a moment ago to where it is)
-  const FAN = 18, fanPos = new Float32Array((FAN + 1) * 2 * 3), fanUv = new Float32Array((FAN + 1) * 2 * 2), fi = [];
-  for (let i = 0; i <= FAN; i++) { fanUv.set([i / FAN, 0, i / FAN, 1], i * 4); if (i < FAN) { const a = i * 2; fi.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); } }
-  const fg = new THREE.BufferGeometry();
-  fg.setAttribute('position', new THREE.BufferAttribute(fanPos, 3)); fg.setAttribute('uv', new THREE.BufferAttribute(fanUv, 2)); fg.setIndex(fi);
-  const fanOwn = { uPower: { value: 0 } };
-  const fan = new THREE.Mesh(fg, new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { ...Object.fromEntries(Object.keys(U).map((k) => [k, U[k]])), ...fanOwn },
-    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }',
-    fragmentShader: AIR + /* glsl */ `
-      uniform float uPower; varying vec2 vUv;
-      void main() {
-        // (brightest where the staff is now and toward its head; streaked along the way it went)
-        float lead = pow(max(vUv.x, 0.0), 2.6), out_ = smoothstep(0.05, 1.0, vUv.y);
-        float streak = 0.5 + 0.5 * smoothstep(0.3, 0.7, aNoise(vec2(vUv.y * 30.0, vUv.x * 1.2 + uNow * 0.4)));
-        vec3 c = mix(vec3(1.0, 0.58, 0.14), vec3(1.0, 0.93, 0.7) * 1.6, lead * lead);
-        gl_FragColor = vec4(c, clamp(lead * out_ * streak * (1.0 - smoothstep(0.93, 1.0, vUv.y)) * 0.8 * uPower, 0.0, 1.0));
-      }`,
-  }));
-  fan.frustumCulled = false; fan.renderOrder = 32; fan.visible = false;
-  scene.add(shaft, fan);
-
-  // ---- where it lands, worked out once: where his hands are (ahead of his feet, and above them) when the blow is struck ----
-  const hands = V(), tmp = V(), fwd = V(), right = V(), tip = V(), foot = V(), dirv = V();
-  let handsEnd = [0.35 * SCALE, 1.2 * SCALE];
-  if (figure) { figure.set({ x: 0, y: 0, z: 0, yaw: 0, t: B.high + 0.5, rise: 1e3 }); figure.hands(hands); handsEnd = [hands.z, hands.y]; figure.body.visible = false; }
-
-  let phase = 'idle', t = 0, charge = 0, yaw = 0, cool = 0, hit = false, since = 9, shakeNow = 0, slow = 0, viewK = 0, swungFrom = RAISED, kickNow = 0, shockR = 0, shockOn = false;
-  const base = V(), aim = V(), mark = V(), view = { k: 0, eye: V(), target: V() }, trail = [];
-  // (how far behind him, how far to his right, and how high: from his quarter first, where the staff is seen to come down, then from further round or higher)
-  const SIDES = [[19, 22, 9], [19, -22, 9], [26, 15, 12], [26, -15, 12], [10, 30, 11], [10, -30, 11], [30, 8, 16], [30, -8, 16], [38, 0, 22]], want3 = V();
-  let side = null, sideYaw = 99;
-  const ahead = () => fwd.set(Math.sin(yaw), 0, Math.cos(yaw));
-  /** Where the staff's head will land, as he now stands: as far ahead of his hands as it reaches down to the ground there. */
-  function land(out) {
-    ahead();
-    const hx = base.x + fwd.x * handsEnd[0], hz = base.z + fwd.z * handsEnd[0], hy = base.y + handsEnd[1], reach = LONG - BUTT;
-    let far = Math.sqrt(Math.max(1, reach * reach - handsEnd[1] * handsEnd[1]));
-    for (let k = 0; k < 4; k++) { const gy = Math.max(world.ground(hx + fwd.x * far, hz + fwd.z * far), world.water), drop = hy - gy; far = Math.sqrt(Math.max(1, reach * reach - drop * drop)); }
-    return out.set(hx + fwd.x * far, Math.max(world.ground(hx + fwd.x * far, hz + fwd.z * far), world.water), hz + fwd.z * far);
-  }
-
-  function strike() {
-    hit = true; since = 0; shakeNow = 2.6; slow = 0.16; shockR = 0; shockOn = true;
-    mark.copy(tip); mark.y = Math.max(world.ground(tip.x, tip.z), world.water);
-    const wet = world.ground(mark.x, mark.z) < world.water;
-    heard?.('giant', { what: 'hit', p: mark });
-    // what stood under the length of it is crushed, from his hands to its head
-    if (ruin) {
-      for (let d = 6; d < LONG - BUTT - 3; d += 4) { tmp.copy(hands).addScaledVector(dirv, d); const g = world.ground(tmp.x, tmp.z); if (tmp.y - g < 15) ruin.blast(tmp.setY(Math.max(g + 1, tmp.y - 2)), 5.5, 1.9); }
-      ruin.blast(tmp.copy(mark).setY(mark.y + 1), 15, 3.2);
-    }
-    // the ground: a hole where its head came down, and a rent running on from it the way it was struck
-    if (world.digs && !wet) {
-      world.dig(mark.x, mark.z, 5.2, 2.3);
-      const line = [], s0 = mark.x * 0.31 + mark.z * 0.17;
-      for (let d = 3.5; d <= 30; d += 1.5) { const w = Math.sin(d * 0.45 + s0) * 0.9 + Math.sin(d * 1.3 + s0 * 2) * 0.35, x = mark.x + fwd.x * d + fwd.z * w, z = mark.z + fwd.z * d - fwd.x * w; if (world.ground(x, z) < world.water + 0.3) break; line.push([x, z]); }
-      if (line.length > 1) world.gash(line, 1.25, 1.5);
-      ruin?.heave?.(mark.x, mark.z, 5.2, { sods: 16, clods: 34, power: 0.95 });
-      for (let i = 1; i < line.length; i += 2) { ruin?.heave?.(line[i][0], line[i][1], 1.3, { sods: 1, clods: 2, power: 0.65 }); if (i % 4 === 1) ruin?.blast(tmp.set(line[i][0], world.ground(line[i][0], line[i][1]) + 0.6, line[i][1]), 4.2, 1.3); }
-      for (const [x, z] of line) for (let q = 0; q < 4; q++) fx.spawn({ kind: 4, x: x + fx.rnd(0.8), y: world.ground(x, z) + 0.3, z: z + fx.rnd(0.8), vx: fx.rnd(5), vy: 5 + 9 * Math.random(), vz: fx.rnd(5), life: 1.4 + Math.random(), size: [0.1, 0.12], colour: Math.random() < 0.5 ? [0.32, 0.2, 0.1] : [0.16, 0.1, 0.06], grav: -14, drag: 0.4, rot: Math.random() * 6.283, spin: fx.rnd(10) });
-    }
-    world.mark(mark.x, mark.z, 9, 1, -1);
-    // light, dust and earth out of the place
-    fx.spawn({ kind: 6, x: mark.x, y: mark.y + 3, z: mark.z, life: 0.45, size: [14, 60], colour: [1, 0.9, 0.65], alpha: 1.1 });
-    fx.spawn({ kind: 6, x: mark.x, y: mark.y + 5, z: mark.z, life: 1.6, size: [14, 34], colour: [1, 0.62, 0.2], alpha: 0.3 });
-    for (let i = 0; i < 90; i++) { const a = Math.random() * 6.283, s = 8 + 22 * Math.random(); fx.spawn({ kind: 1, x: mark.x, y: mark.y + 0.6, z: mark.z, vx: Math.cos(a) * s, vy: 6 + 26 * Math.random(), vz: Math.sin(a) * s, life: 1 + 1.6 * Math.random(), size: [0.12, 0.035], colour: [1, 0.8, 0.4], grav: -14, drag: 0.4 }); }
-    for (let i = 0; i < 40; i++) { const a = Math.random() * 6.283, s = 3 + 9 * Math.random(); fx.spawn({ kind: 7, x: mark.x + Math.cos(a) * 2, y: mark.y + 1 + 3 * Math.random(), z: mark.z + Math.sin(a) * 2, vx: Math.cos(a) * s, vy: 2 + 7 * Math.random(), vz: Math.sin(a) * s, life: 1.2 + Math.random(), size: [0.7, 0.9], colour: [1, 0.78, 0.36], drag: 1.1, rot: 0 }); }
-    for (let i = 0; i < 46; i++) { const a = (i / 46) * 6.283, s = 9 + 6 * Math.random(); fx.spawn({ kind: 2, x: mark.x + Math.cos(a) * 3, y: mark.y + 0.8, z: mark.z + Math.sin(a) * 3, vx: Math.cos(a) * s, vy: 1.5 + 3 * Math.random(), vz: Math.sin(a) * s, life: 2 + 1.4 * Math.random(), size: [1.8, 7.5], colour: wet ? [0.9, 0.94, 1] : [0.5, 0.4, 0.3], alpha: 0.42, drag: 1.1 }); }
-    if (!wet) for (let i = 0; i < 130; i++) { const a = Math.random() * 6.283, s = 4 + 17 * Math.random(), r0 = 4 * Math.random(); fx.spawn({ kind: 4, x: mark.x + Math.cos(a) * r0, y: mark.y + 0.3, z: mark.z + Math.sin(a) * r0, vx: Math.cos(a) * s, vy: 8 + 20 * Math.random(), vz: Math.sin(a) * s, life: 2 + 1.5 * Math.random(), size: [0.1 + 0.12 * Math.random(), 0.1 + 0.1 * Math.random()], colour: Math.random() < 0.5 ? [0.32, 0.2, 0.1] : [0.16, 0.1, 0.06], grav: -16, drag: 0.35, rot: Math.random() * 6.283, spin: fx.rnd(12) }); }
-    // (the trees near it are shaken)
-    for (let i = 1; i < world.trees.length; i++) { const tr = world.trees[i]; if (Math.hypot(tr.x - mark.x, tr.z - mark.z) < 34) { tr.shake = 1; world.treeChanged(tr); } }
-  }
-
-  function clear() { phase = 'idle'; t = 0; charge = 0; hit = false; shaft.visible = fan.visible = false; if (figure) figure.body.visible = false; if (shockOn) { U.uShock.value.w = 0; shockOn = false; } trail.length = 0; }
-
-  const api = {
-    get phase() { return phase; },
-    get busy() { return phase !== 'idle'; },
-    /** While he stands, whoever cast him stands where they are: they turn, and he turns. */
-    get locked() { return phase === 'rise' || phase === 'held' || phase === 'strike'; },
-    /** How far he is written (0 to 1), for the rim of the spell and for the caster's own arms. */
-    get charge() { return phase === 'rise' || phase === 'held' ? charge : 0; },
-    /** How hard the caster's own staff is thrown down, at the instant theirs and his go. */
-    get kick() { return kickNow; },
-    /** Where the blow will land (for the circle on the ground), and whether there is one to show. */
-    get aim() { return aim; }, get aiming() { return phase === 'rise' || phase === 'held'; },
-    /** How fast the world goes (stopped for an instant as the blow lands), how much the eye is shaken, and how much wider it sees. */
-    get pace() { return slow > 0 ? 0.06 : since < 0.6 ? 0.06 + 0.94 * (since / 0.6) ** 2 : 1; },
-    get shake() { return shakeNow; },
-    get fov() { return 7 * Math.exp(-since * 2.4) * (hit ? 1 : 0) - 3 * (phase === 'strike' && !hit ? t / SWING : 0); },
-    /** Where the eye is taken to, and how much of the way (0: left where it is). */
-    view,
-    /** The button is down (or not): `feet` and `way` (radians) are whoever casts it. */
-    hold(down, feet, way) {
-      if (phase === 'idle') {
-        if (!down || cool > 0) return;
-        // (he is written where he will stand until he is done: behind them, on the ground there)
-        phase = 'rise'; t = 0; charge = 0; hit = false; yaw = way; ahead(); side = null;
-        base.set(feet.x - fwd.x * BACK, 0, feet.z - fwd.z * BACK); base.y = Math.max(world.ground(base.x, base.z), world.water);
-        heard?.('giant', { what: 'rise' });
+        vMark = position.xz;
+        vMarkWorld = (modelMatrix * vec4(position, 1.0)).xyz;
+        vMarkWorld.y = max(gWarn.y, texture2D(tHeight, (vMarkWorld.xz - uMap.xy) * uMap.z).r) + 0.12;
+        gl_Position = projectionMatrix * viewMatrix * vec4(vMarkWorld, 1.0);
       }
-      if (phase === 'rise' || phase === 'held') {
-        // (he turns about them as they turn)
-        yaw = way; ahead();
-        base.set(feet.x - fwd.x * BACK, 0, feet.z - fwd.z * BACK); base.y = Math.max(world.ground(base.x, base.z), world.water);
-        if (!down) {
-          if (phase === 'held') { phase = 'strike'; t = 0; kickNow = 1.7; swungFrom = RAISED; trail.length = 0; heard?.('giant', { what: 'swing' }); }
-          else { phase = 'fade'; t = 0; }
+    `,
+    fragmentShader: AIR + /* glsl */ `
+      uniform vec4 gWarn; varying vec2 vMark; varying vec3 vMarkWorld;
+      float line(float d, float w) { return 1.0 - smoothstep(w * 0.48, w, abs(d)); }
+      void main() {
+        float r = length(vMark), a = atan(vMark.x, vMark.y + 1e-5);
+        float kind = gWarn.x, q = gWarn.z, strength = gWarn.w;
+        float noise = aNoise(vMark * 14.0);
+        float amount;
+        if (kind < 0.5) {
+          float ring = line(r - 0.91, 0.069), closing = line(r - mix(0.92, 0.21, q), 0.053);
+          float run = line(abs(a) - 0.785, 0.065) + line(abs(a) - 2.355, 0.065);
+          amount = ring + closing * 0.63 + run * smoothstep(0.54, 0.79, r) * (1.0 - smoothstep(0.88, 0.95, r));
+          amount += (1.0 - smoothstep(0.72, 0.98, r)) * (0.15 + 0.11 * noise);
+        } else if (kind < 1.5) {
+          float gate = 1.0 - smoothstep(1.15, 1.20, abs(a));
+          float band = smoothstep(0.27, 0.38, r) * (1.0 - smoothstep(0.96, 1.0, r));
+          float edge = line(r - 0.96, 0.028) * gate + line(abs(a) - 1.16, 0.032) * band;
+          float bar = line(a - mix(-1.16, 1.16, q), 0.064) * band;
+          float ridges = pow(0.5 + 0.5 * sin(a * 27.0 - r * 13.0), 7.0);
+          amount = edge + 0.9 * bar + band * gate * (0.12 + 0.24 * ridges);
+        } else if (kind < 2.5) {
+          float spokes = pow(0.5 + 0.5 * sin(7.0 * a + r * 13.0), 12.0) * (1.0 - smoothstep(0.93, 1.0, r));
+          amount = line(r - 0.96, 0.028) + line(r - mix(0.88, 0.15, q), 0.032) * 0.7;
+          amount += (0.13 + spokes * (0.28 + 0.40 * noise)) * (1.0 - smoothstep(0.93, 1.0, r));
+        } else {
+          amount = line(r - q, 0.050) + line(r - q + 0.085, 0.035) * 0.50;
+        }
+        vec3 hot = mix(vec3(0.95, 0.17, 0.026), vec3(2.45, 1.11, 0.27), clamp(amount + q * 0.24, 0.0, 1.0));
+        gl_FragColor = vec4(air(hot, vMarkWorld), clamp(amount * strength, 0.0, 0.95));
+      }
+    `,
+  });
+  const geo = new THREE.PlaneGeometry(2, 2, 24, 24).rotateX(-Math.PI / 2);
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.name = 'Colossus ground warning';
+  mesh.visible = false;
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 24;
+  scene.add(mesh);
+  return { mesh, value: uniforms.gWarn.value };
+}
+
+export function createGiant({ air, world, ruin, fx, scene, walker, ward, heard }) {
+  const [homeX, homeZ] = SITES.arena ?? [38, -5];
+  const root = new THREE.Group();
+  root.name = 'Stone Colossus';
+  scene.add(root);
+  const { hips, spine, head, limbs, staff, glow, flash } = makeFigure(air, root);
+  const warning = makeWarning(air, scene);
+  const base = V(), centre = V(), target = V();
+  const grip = V(), tip = V(), restGrip = V(), restTip = V(), woundGrip = V(), woundTip = V();
+  const fromGrip = V(), toGrip = V(), fromTip = V(), toTip = V(), trackA = V(), trackB = V();
+  const hand = V(), axis = V(), jointA = V(), jointB = V(), jointC = V(), q = new THREE.Quaternion();
+  const poseA = V(), poseB = V(), poseTurn = new THREE.Quaternion(), poseBlend = new THREE.Quaternion(), identity = new THREE.Quaternion();
+  const player = V(), push = V(), trace = V(), contact = V(), tmp = V(), scaled = V();
+  const floor = (x, z) => Math.max(world.water ?? -Infinity, world.ground(x, z));
+  const ratio = (value, duration) => clamp(value / duration, 0, 1);
+  const turn = (angle, goal, speed) => angle + clamp(Math.atan2(Math.sin(goal - angle), Math.cos(goal - angle)), -speed, speed);
+  let s;
+
+  function place(out, x, y, z) {
+    const sn = Math.sin(s.yaw), cs = Math.cos(s.yaw);
+    return out.set(base.x + x * cs + z * sn, base.y + y, base.z - x * sn + z * cs);
+  }
+  function local(out, pos) {
+    const x = pos.x - base.x, z = pos.z - base.z, sn = Math.sin(s.yaw), cs = Math.cos(s.yaw);
+    return out.set(x * cs - z * sn, pos.y - base.y, x * sn + z * cs);
+  }
+  function cue(what, point, extra) {
+    heard?.('giant', { what, p: point.clone(), ...extra });
+  }
+  function pulse(power, seconds) {
+    s.shake = Math.max(s.shake, power);
+    s.stop = Math.max(s.stop, seconds);
+  }
+  function phase(next) {
+    s.phase = next;
+    s.t = 0;
+  }
+
+  function debris(p, power, flavour = 'stone', dx = 0, dz = 0) {
+    if (!fx) return;
+    const cold = flavour === 'blocked', dirt = flavour === 'earth';
+    const hot = cold ? [0.56, 0.94, 1.4] : [1.42, 0.74, 0.29];
+    const pale = cold ? [1.25, 1.6, 1.7] : [1.55, 1.20, 0.74];
+    const dust = cold ? [0.48, 0.66, 0.72] : [0.49, 0.39, 0.28];
+    const size = 0.62 + power * 0.69;
+    fx.spawn({ kind: 6, x: p.x, y: p.y + 0.23, z: p.z, life: 0.19, size: [size * 1.8, size * 3.4], colour: pale, alpha: 0.84 });
+    fx.spawn({ kind: 6, x: p.x, y: p.y + 0.46, z: p.z, life: 0.43, size: [size * 2.5, size * 4.8], colour: hot, alpha: 0.36 });
+    for (let i = 0; i < 16 * power; i++) {
+      const a = Math.random() * TAU, r = (3 + 10 * Math.random()) * size;
+      fx.spawn({ kind: 1, x: p.x, y: p.y + 0.26, z: p.z, vx: Math.cos(a) * r + dx * 4,
+        vy: (2 + 8 * Math.random()) * size, vz: Math.sin(a) * r + dz * 4, life: 0.26 + Math.random() * 0.74,
+        size: [0.08 * size, 0.018], colour: i % 3 ? hot : pale, grav: -12, drag: 0.55 });
+    }
+    for (let i = 0; i < (dirt ? 18 : 7) * power; i++) {
+      const a = i * 2.4, r = size * (1 + Math.random() * 4);
+      fx.spawn({ kind: 2, x: p.x + Math.cos(a) * 0.68, y: p.y + 0.3, z: p.z + Math.sin(a) * 0.68,
+        vx: Math.cos(a) * r + dx * 2, vy: 0.5 + 2.5 * Math.random(), vz: Math.sin(a) * r + dz * 2,
+        life: 0.65 + Math.random() * 0.95, size: [0.56 * size, 3.4 * size], colour: dust, alpha: 0.47, drag: 1.4 });
+    }
+    if (cold) return;
+    for (let i = 0; i < (dirt ? 15 : 5) * power; i++) {
+      const a = i * 2.4, r = (1 + Math.random() * 7) * size;
+      fx.spawn({ kind: 4, x: p.x, y: p.y + 0.24, z: p.z, vx: Math.cos(a) * r + dx * 3,
+        vy: 3 + 7 * Math.random(), vz: Math.sin(a) * r + dz * 3, life: 0.59 + Math.random() * 0.64,
+        size: [0.12 * size, 0.17 * size], colour: i % 2 ? [0.23, 0.17, 0.11] : [0.40, 0.31, 0.22],
+        grav: -13, drag: 0.7, rot: a, spin: 8 - Math.random() * 16 });
+    }
+  }
+
+  function resting(outGrip, outTip) {
+    place(outGrip, 2.55, 4.78, 1.38);
+    place(outTip, 4.6, 0, 7.15);
+    outTip.y = Math.max(floor(outTip.x, outTip.z) + 0.45, base.y - 0.4);
+  }
+
+  function strikePose(kind, progress, outGrip, outTip) {
+    if (kind === 'smash') {
+      const p = progress ** 1.7;
+      const y = target.y - base.y - 4.38, z = s.reach - 1.16;
+      const length = Math.hypot(y, z, 0.52), end = Math.atan2(y, Math.hypot(z, 0.52));
+      const angle = lerp(1.99, end, p), side = lerp(0.13, Math.atan2(-0.52, z), p);
+      const x = lerp(0.22, 0.52, p), gy = lerp(7.15, 4.38, p), gz = lerp(0.18, 1.16, p);
+      place(outGrip, x, gy, gz);
+      place(outTip, x + Math.sin(side) * Math.cos(angle) * length, gy + Math.sin(angle) * length,
+        gz + Math.cos(side) * Math.cos(angle) * length);
+    } else if (kind === 'sweep') {
+      const a = lerp(-SWEEP_ANGLE, SWEEP_ANGLE, ease(progress));
+      const sn = Math.sin(a), cs = Math.cos(a);
+      place(outGrip, 0.63 + sn * 2.05, 2.76 + 0.24 * cs, 0.43 + cs * 1.62);
+      place(outTip, sn * SWEEP_RADIUS, 0, cs * SWEEP_RADIUS);
+      outTip.y = Math.max(base.y + 1.15, floor(outTip.x, outTip.z) + 1.06);
+    } else {
+      const p = ease(progress / 0.25);
+      place(outGrip, lerp(2.20, 2.80, p), lerp(6.42, 4.37, p), lerp(0.32, 1.25, p));
+      place(outTip, lerp(4.05, 4.7, p), 0, lerp(3.4, 6.10, p));
+      outTip.y = floor(outTip.x, outTip.z) + lerp(4.28, 0.49, p);
+    }
+  }
+
+  function blendStaff(a, b, c, d, t) {
+    poseA.copy(b).sub(a);
+    poseB.copy(d).sub(c);
+    const length = lerp(poseA.length(), poseB.length(), t);
+    poseTurn.setFromUnitVectors(poseA.normalize(), poseB.normalize());
+    poseBlend.slerpQuaternions(identity, poseTurn, t);
+    grip.copy(a).lerp(c, t);
+    tip.copy(grip).addScaledVector(poseA.applyQuaternion(poseBlend), length);
+  }
+
+  function bend(out, a, c, first, second, pole) {
+    axis.copy(c).sub(a);
+    const reach = Math.max(0.01, axis.length());
+    axis.multiplyScalar(1 / reach);
+    const d = clamp((reach * reach + first * first - second * second) / (2 * reach), 0, first);
+    pole.addScaledVector(axis, -pole.dot(axis)).normalize();
+    out.copy(a).addScaledVector(axis, d).addScaledVector(pole, Math.sqrt(first * first - d * d));
+  }
+
+  function bone(group, a, b, length) {
+    group.position.copy(a);
+    axis.copy(a).sub(b);
+    group.scale.y = axis.length() / length;
+    group.quaternion.setFromUnitVectors(UP, axis.normalize());
+  }
+  const pole = V();
+
+  function sync() {
+    const { kind, windup, strike, recover } = ATTACKS[s.attack];
+    const sleeping = s.phase === 'sleep', waking = s.phase === 'wake', falling = s.phase === 'down';
+    const winding = s.phase === 'windup', swinging = s.phase === 'strike', restingAfter = s.phase === 'recover';
+    const rise = sleeping ? 0 : waking ? ease(s.t / 1.82) : 1;
+    const wind = winding ? ease(s.t / windup) : swinging ? 1 : restingAfter ? 1 - ease(s.t / recover) : 0;
+    const sweep = swinging ? ratio(s.t, strike) : restingAfter ? s.end : 0;
+    const follow = (swinging ? ease(sweep) : restingAfter ? wind : 0);
+    const hurt = s.flash * Math.sin(s.flash * 12);
+    const fall = falling ? ease(s.t / 1.13) : 0;
+    const gait = s.stride, moving = s.gait;
+    const lean = kind === 'smash' ? lerp(-0.30, 0.43, follow) : kind === 'quake' ? lerp(-0.14, 0.51, follow) : 0.1 + 0.15 * follow;
+    root.position.copy(base);
+    root.rotation.y = s.yaw;
+    hips.position.y = lerp(2.08, 4.42, rise) + 0.13 * Math.sin(gait * 2) * moving
+      - wind * (kind === 'sweep' ? 1.04 : 0.51 * follow);
+    hips.position.z = -0.40 * (1 - rise) + 0.17 * wind * follow;
+    spine.rotation.set(lerp(0.64, 0.08 + wind * lean, rise) - s.recoil * 0.26 - hurt * 0.09,
+      kind === 'sweep' ? wind * lerp(-0.67, 0.65, follow) : 0, -0.09 * s.recoil - fall * 0.07, 'YXZ');
+    head.rotation.set(lerp(0.44, -0.12 + 0.27 * wind * follow, rise), 0, 0.09 * (1 - rise));
+    const downFacing = hips.position.y - fall * 2.15;
+    centre.copy(base).setY(base.y + downFacing + lerp(1.69, 0.78, fall));
+    glow.value = falling ? 0.66 * (1 - fall) : rise * (0.31 + 0.35 * wind + 0.035 * Math.sin(s.age * 2.8));
+    flash.value = s.flash * 1.4;
+
+    resting(restGrip, restTip);
+    grip.copy(restGrip);
+    tip.copy(restTip);
+    if (winding) {
+      strikePose(kind, 0, woundGrip, woundTip);
+      blendStaff(restGrip, restTip, woundGrip, woundTip, wind);
+    } else if (restingAfter) {
+      strikePose(kind, sweep, woundGrip, woundTip);
+      blendStaff(woundGrip, woundTip, restGrip, restTip, 1 - wind);
+    } else if (swinging) {
+      strikePose(kind, sweep, grip, tip);
+    }
+    grip.y -= (1 - rise) * 2.01;
+    grip.y += s.recoil * 0.39;
+    tip.y += s.recoil * 1.08;
+    local(grip, grip);
+    local(tip, tip);
+    staff.position.copy(grip);
+    hand.copy(tip).sub(grip);
+    staff.scale.y = hand.length() / 7.85;
+    staff.quaternion.setFromUnitVectors(UP, hand.normalize());
+
+    q.setFromEuler(spine.rotation);
+    for (let i = 0; i < limbs.length; i++) {
+      const side = i * 2 - 1, f = Math.sin(gait + i * Math.PI);
+      const { upper, lower, palm, thigh, shin, foot } = limbs[i];
+      jointA.set(side * 1.19, hips.position.y - 0.18, hips.position.z);
+      jointC.set(side * 1.34, 0.53 + moving * Math.max(0, f) * 0.62 + (kind === 'quake' && i === 1 ? wind * (1 - follow) * 1.42 : 0),
+        (1 - rise) * 0.65 + moving * Math.cos(gait + i * Math.PI) * 0.92);
+      bend(jointB, jointA, jointC, 1.98, 1.93, pole.set(side * 0.12, 0, 1));
+      bone(thigh, jointA, jointB, 1.98);
+      bone(shin, jointB, jointC, 1.93);
+      foot.position.copy(jointC);
+      foot.rotation.y = side * 0.15;
+
+      jointA.set(side * 2.13, 2.40, 0.09).applyQuaternion(q).add(spine.position).add(hips.position);
+      if (side > 0) jointC.copy(grip);
+      else {
+        jointC.set(-2.49, hips.position.y - 0.78, 0.92 + moving * f * 0.57);
+        if (winding || swinging || restingAfter) {
+          hand.copy(tip).sub(grip).normalize().multiplyScalar(1.23).add(grip);
+          jointC.lerp(hand, wind * (kind === 'quake' ? 0.48 : 1));
         }
       }
-    },
-    /** It comes to nothing (the world is being put back). */
-    clear,
-    update(dt) {
-      cool = Math.max(0, cool - dt); kickNow = Math.max(0, kickNow - dt * 5); since += dt; slow = Math.max(0, slow - dt);
-      shakeNow = hit ? 2.6 * Math.exp(-since * 3.2) + 0.35 * Math.exp(-since * 0.9) : phase === 'strike' ? 0.25 * (t / SWING) : phase === 'held' ? 0.05 : 0;
-      if (shockOn) { shockR += (70 * Math.exp(-since * 1.6) + 14) * dt; const p = Math.max(0, 1 - shockR / 70); U.uShock.value.set(mark.x, mark.z, shockR, 2.8 * p); if (p <= 0) { U.uShock.value.w = 0; shockOn = false; } }
-      // the eye: back and up behind him, a little to one side, looking past him at what is struck
-      const want = phase === 'rise' || phase === 'held' || phase === 'strike' || (phase === 'after' && t < AFTER - 0.9) ? 1 : 0;
-      viewK += (want - viewK) * Math.min(1, dt * (want ? 3.2 : 2.4));
-      view.k = viewK < 0.002 ? 0 : viewK * viewK * (3 - 2 * viewK);
-      if (phase === 'idle') return;
-      t += dt;
-      ahead(); right.set(fwd.z, 0, -fwd.x);
-      view.target.copy(base).addScaledVector(fwd, 11); view.target.y = base.y + 0.44 * tall;
-      // (to one side of him or the other, further back or higher: the first of them from which no tree stands between the eye and him)
-      if (Math.abs(yaw - sideYaw) > 0.45 || side === null) {
-        sideYaw = yaw; side = SIDES[0];
-        for (const c of SIDES) { want3.copy(base).addScaledVector(fwd, -c[0]).addScaledVector(right, c[1]); want3.y = Math.max(world.ground(want3.x, want3.z) + 2.5, base.y + c[2]); tmp.copy(base).setY(base.y + 0.55 * tall).sub(want3); const far = tmp.length(), h = world.aim(want3, tmp.normalize(), far); if (!h.tree && !h.ground && !world.trees.some((tr) => tr && tr.clumps.some(([cx, cy, cz, cr]) => Math.hypot(cx - want3.x, cy - want3.y, cz - want3.z) < cr + 5))) { side = c; break; } }
-      }
-      want3.copy(base).addScaledVector(fwd, -side[0]).addScaledVector(right, side[1]); want3.y = Math.max(world.ground(want3.x, want3.z) + 2.5, base.y + side[2]);
-      if (phase === 'rise' && t < 0.05) view.eye.copy(want3); else view.eye.lerp(want3, Math.min(1, dt * 4));
+      bend(jointB, jointA, jointC, 2.05, 1.89, pole.set(side * 0.72, -0.65, -0.55));
+      bone(upper, jointA, jointB, 2.05);
+      bone(lower, jointB, jointC, 1.89);
+      palm.position.copy(jointC);
+      palm.quaternion.copy(lower.quaternion);
+    }
+    root.rotation.z = -fall * 1.31;
+    root.position.y += fall * 0.37;
+    warning.mesh.visible = winding || (swinging && kind === 'quake' && quakeProgress(s.t) > 0);
+    if (warning.mesh.visible) {
+      const smash = kind === 'smash', wave = swinging && kind === 'quake';
+      const width = smash ? SMASH_RADIUS / 0.91 : kind === 'sweep' ? SWEEP_RADIUS / 0.96 : QUAKE_RADIUS / 0.96;
+      const p = smash ? target : base;
+      warning.mesh.position.set(p.x, 0, p.z);
+      warning.mesh.rotation.y = s.yaw;
+      warning.mesh.scale.set(width, 1, width);
+      const charge = ratio(s.t, windup);
+      warning.value.set(wave ? 3 : s.attack, world.water ?? -10000, wave ? 0.96 * quakeProgress(s.t) : charge,
+        wave ? 1 - 0.6 * quakeProgress(s.t) : 0.57 + 0.39 * charge);
+    }
+  }
 
-      // his move, how far he is written, and how his staff lies
-      let clip = B.low, rise = tall * 1.1, gone = -1e3, power = 1, struck = 0, ang = RAISED, shown = 1, shaftPower = 0;
-      if (phase === 'rise') {
-        charge = Math.min(1, t / RISE);
-        const e = charge * charge * (3 - 2 * charge);
-        clip = B.low + (B.high - B.low) * e; rise = tall * 1.12 * charge; shown = Math.max(0, (charge - 0.55) / 0.45) * 1.05; shaftPower = shown > 0 ? 1 : 0;
-        if (charge >= 1) { phase = 'held'; t = 0; }
-        // (sparks along the line he is being written at)
-        const n = 60 * dt;
-        for (let q = Math.floor(n) + (Math.random() < n % 1 ? 1 : 0); q > 0; q--) { const a = Math.random() * 6.283, r = (0.12 + 0.2 * Math.random()) * tall * 0.5; fx.spawn({ kind: Math.random() < 0.3 ? 7 : 3, x: base.x + Math.cos(a) * r, y: base.y + rise, z: base.z + Math.sin(a) * r, vx: fx.rnd(1), vy: 2 + 3 * Math.random(), vz: fx.rnd(1), life: 0.6 + 0.5 * Math.random(), size: [0.5, 0.6], colour: [1, 0.8, 0.4] }); }
-      } else if (phase === 'held') {
-        charge = 1; clip = B.high + 0.02 * Math.sin(t * 2.2); power = 1 + 0.12 * Math.sin(t * 5); shaftPower = 1.1 + 0.15 * Math.sin(t * 9);
-      } else if (phase === 'strike') {
-        const u = Math.min(1, t / SWING);
-        clip = B.high + 0.5 * u ** 1.6; power = 1.3; struck = u; shaftPower = 1.6 + 1.2 * u;
-        ang = RAISED; // (set below, once his hands are known)
-      } else if (phase === 'after') {
-        clip = Math.min(B.to, B.high + 0.5 + t * 0.35); power = 1.3 * Math.max(0, 1 - t / AFTER) + 0.25; struck = Math.exp(-t * 3);
-        gone = t > AFTER - GO ? tall * 1.15 * ((t - (AFTER - GO)) / GO) ** 1.4 : -1e3;
-        shaftPower = 1.6 * Math.max(0, 1 - t / 0.9);
-        if (t >= AFTER) { clear(); cool = 1.2; return; }
-      } else if (phase === 'fade') {
-        // (let go before he was written: he goes out as he came)
-        charge = Math.max(0, charge - dt * 2.4); clip = B.low + (B.high - B.low) * charge; rise = tall * 1.12 * charge; power = charge;
-        if (charge <= 0) { clear(); cool = 0.3; return; }
-      }
-      if (figure) { figure.body.visible = true; figure.set({ x: base.x, y: base.y, z: base.z, yaw, t: clip, rise, gone, power, struck }); figure.hands(hands); }
-      else hands.set(base.x + fwd.x * handsEnd[0], base.y + handsEnd[1] * 1.25, base.z + fwd.z * handsEnd[0]);
-      land(aim);
+  function wake(point) {
+    if (s.phase !== 'sleep') return;
+    s.yaw = Math.atan2(point.x - base.x, point.z - base.z);
+    phase('wake');
+    debris(base, 0.72, 'earth');
+    cue('wake', base);
+    pulse(0.76, 0);
+  }
 
-      // the staff: about his hands, from raised behind him down to where its head meets the ground
-      if (phase === 'strike' || phase === 'after') {
-        const reach = LONG - BUTT, gy = Math.max(world.ground(aim.x, aim.z), world.water), down = -Math.asin(Math.min(0.98, Math.max(-0.98, (hands.y - gy) / reach))) * 180 / Math.PI;
-        const u = phase === 'strike' ? Math.min(1, t / SWING) : 1;
-        ang = RAISED + (down - RAISED) * u ** 2.3;
+  function clear() {
+    s = { phase: 'sleep', t: 0, age: 0, health: HEALTH, yaw: -2.25, attack: 0, next: 0, reach: 8.5,
+      end: 0, caught: false, waveGuard: false, stomped: false, wait: 0, stop: 0, shake: 0,
+      flash: 0, hurt: 0, recoil: 0, gait: 0, stride: 0, kx: 0, kz: 0 };
+    base.set(homeX, floor(homeX, homeZ), homeZ);
+    target.copy(base);
+    sync();
+  }
+
+  function damage(amount, point = centre) {
+    if (!Number.isFinite(amount) || amount <= 0 || s.health <= 0) return false;
+    const power = Math.min(1.25, 0.32 + amount / 20);
+    wake(walker?.feet ?? point);
+    s.health = Math.max(0, s.health - amount);
+    s.flash = Math.max(s.flash, power * 0.48);
+    debris(point, power);
+    if (s.health === 0) {
+      phase('down');
+      pulse(1.65, 0.12);
+      debris(base, 1.6, 'earth');
+      cue('down', base);
+    } else {
+      if (amount >= 16 && (s.phase === 'windup' || s.phase === 'strike')) {
+        const at = s.phase === 'strike' ? ratio(s.t, ATTACKS[s.attack].strike) : 0;
+        s.end = at;
+        s.recoil = Math.min(1, power);
+        phase('recover');
+        pulse(0.5 + 0.36 * power, 0.061);
       }
-      const ar = ang * Math.PI / 180;
-      dirv.set(fwd.x * Math.cos(ar), Math.sin(ar), fwd.z * Math.cos(ar));
-      foot.copy(hands).addScaledVector(dirv, -BUTT); tip.copy(hands).addScaledVector(dirv, LONG - BUTT);
-      own.uA.value.copy(foot); own.uB.value.copy(tip); own.uPower.value = shaftPower; own.uShown.value = shown;
-      shaft.visible = shaftPower > 0.01;
-      // (its head is a light: a glow there each frame, and runes shed from it)
-      if (shaft.visible && shown > 0.9) { fx.spawn({ kind: 6, x: tip.x, y: tip.y, z: tip.z, life: 0.08, size: [4, 4], colour: [1, 0.55, 0.12], alpha: 0.3 * Math.min(1.6, shaftPower) }); if (Math.random() < 30 * dt) fx.spawn({ kind: 7, x: tip.x + fx.rnd(1.2), y: tip.y + fx.rnd(1.2), z: tip.z + fx.rnd(1.2), vx: fx.rnd(1), vy: -1 - 2 * Math.random(), vz: fx.rnd(1), life: 0.9 + 0.6 * Math.random(), size: [0.6, 0.8], colour: [1, 0.8, 0.4] }); }
-      // the sweep behind it
-      if (phase === 'strike' || (phase === 'after' && t < 0.35)) {
-        trail.push(ang); if (trail.length > 7) trail.shift();
-        const from = Math.min(RAISED, trail[0] + 6), p = fg.attributes.position;
-        for (let i = 0; i <= FAN; i++) { const a = (from + (ang - from) * (i / FAN)) * Math.PI / 180, cx = Math.cos(a), sy = Math.sin(a); p.setXYZ(i * 2, hands.x + fwd.x * cx * 3, hands.y + sy * 3, hands.z + fwd.z * cx * 3); p.setXYZ(i * 2 + 1, hands.x + fwd.x * cx * (LONG - BUTT), hands.y + sy * (LONG - BUTT), hands.z + fwd.z * cx * (LONG - BUTT)); }
-        p.needsUpdate = true;
-        fan.visible = true; fanOwn.uPower.value = phase === 'strike' ? 0.5 + 0.5 * (t / SWING) : Math.max(0, 1 - t / 0.35);
-      } else fan.visible = false;
-      if (phase === 'strike' && t >= SWING) { strike(); phase = 'after'; t = 0; }
+      cue('hit', point, { attack: 'armour', power });
+    }
+    sync();
+    return true;
+  }
+
+  function hitSegment(a, b, radius, amount) {
+    if (s.health <= 0 || !(amount > 0)) return false;
+    const width = RADIUS + Math.max(0, radius), height = (s.phase === 'sleep' ? 4.0 : 5.2) + Math.max(0, radius);
+    trace.set((a.x - centre.x) / width, (a.y - centre.y) / height, (a.z - centre.z) / width);
+    scaled.set((b.x - a.x) / width, (b.y - a.y) / height, (b.z - a.z) / width);
+    const t = clamp(-trace.dot(scaled) / (scaled.lengthSq() || 1), 0, 1);
+    if (trace.addScaledVector(scaled, t).lengthSq() > 1) return false;
+    return damage(amount, contact.copy(a).lerp(b, t));
+  }
+
+  function attack() {
+    const a = ATTACKS[s.next];
+    const feet = walker.feet, vx = walker.vel.x, vz = walker.vel.z;
+    const dx = feet.x + vx * 0.11 - base.x, dz = feet.z + vz * 0.11 - base.z;
+    s.yaw = Math.atan2(dx, dz);
+    s.reach = clamp(Math.hypot(dx, dz), 6.25, 11.35);
+    place(target, 0, 0, s.reach);
+    target.y = floor(target.x, target.z) + 0.38;
+    s.attack = s.next;
+    s.next = (s.next + 1) % ATTACKS.length;
+    s.end = 0;
+    s.caught = s.waveGuard = s.stomped = false;
+    phase('windup');
+    cue('windup', base, { attack: a.kind });
+  }
+
+  function pushPlayer(point, kind, dx, dz) {
+    s.caught = true;
+    const magnitude = Math.hypot(dx, dz);
+    const x = magnitude > 0.01 ? dx / magnitude : Math.sin(s.yaw);
+    const z = magnitude > 0.01 ? dz / magnitude : Math.cos(s.yaw);
+    const power = kind === 'smash' ? 11.5 : kind === 'sweep' ? 9.8 : 8.0;
+    s.kx = x * power;
+    s.kz = z * power;
+    walker.grounded = false;
+    walker.vel.y = Math.max(walker.vel.y, kind === 'quake' ? 4.4 : 3.6);
+    walker.landed = Math.max(walker.landed, 0.83);
+    walker.shove(x * 0.33, z * 0.33);
+    s.hurt = 1;
+    pulse(1.65, 0.065);
+    debris(point, 0.52, 'stone', x, z);
+    cue('hit', point, { attack: kind, player: true, power: 1 });
+  }
+
+  function blocked(hit, attack) {
+    s.recoil = 1;
+    pulse(1.38, 0.145);
+    debris(hit.point, 1.35, 'blocked');
+    cue('blocked', hit.point, { attack });
+  }
+
+  // 截到玩家前缘后才测屏障，避免玩家背后的墙替他挡下这一击。
+  function cross(a, b, padding, info, canHitPlayer = true) {
+    const feet = walker.feet;
+    player.copy(feet).setY(feet.y + 0.87);
+    trace.copy(b).sub(a);
+    scaled.copy(player).sub(a);
+    const length = trace.lengthSq(), t = clamp(scaled.dot(trace) / (length || 1), 0, 1);
+    contact.copy(a).addScaledVector(trace, t);
+    const d = contact.distanceToSquared(player), r = 0.78 + padding;
+    const touches = canHitPlayer && !s.caught && d < r * r;
+    if (touches) {
+      const front = clamp(t - Math.sqrt((r * r - d) / Math.max(0.0001, length)), 0, 1);
+      contact.copy(a).addScaledVector(trace, front);
+    } else contact.copy(b);
+    const hit = ward?.impact?.(a, contact, info.energy, padding);
+    if (hit) {
+      blocked(hit, info.kind);
+      return true;
+    }
+    if (touches) pushPlayer(contact, info.kind, (b.x - a.x) * 0.78 + (feet.x - base.x) * 0.28, (b.z - a.z) * 0.78 + (feet.z - base.z) * 0.28);
+    return false;
+  }
+
+  function alterGround(kind, point) {
+    const x = point.x, z = point.z, sn = Math.sin(s.yaw), cs = Math.cos(s.yaw);
+    const smash = kind === 'smash', quake = kind === 'quake';
+    const aboveWater = (px, pz) => world.ground(px, pz) > (world.water ?? -Infinity) + 0.06;
+    const dig = world.digs !== false && aboveWater(x, z);
+    if (dig && smash) {
+      world.dig?.(x, z, 2.55, 1.34, { spread: 1.9, later: true });
+      const line = [];
+      for (let i = 0; i < 6; i++) {
+        const dx = x + sn * i * 1.10 + cs * Math.sin(i * 1.46) * 0.38;
+        const dz = z + cs * i * 1.10 - sn * Math.sin(i * 1.46) * 0.38;
+        if (!aboveWater(dx, dz)) break;
+        line.push([dx, dz]);
+      }
+      world.gash?.(line, 0.52, 0.61, { later: true });
+    } else if (dig && quake) {
+      world.dig?.(x, z, 1.65, 0.62, { spread: 1.65, rays: 0, later: true });
+      for (let i = 0; i < 4; i++) {
+        const a = s.yaw + i * TAU / 4, line = [];
+        for (let d = 1.3; d < 7; d += 1.1) {
+          const px = x + Math.sin(a + Math.sin(d) * 0.16) * d;
+          const pz = z + Math.cos(a + Math.sin(d) * 0.16) * d;
+          if (!aboveWater(px, pz)) break;
+          line.push([px, pz]);
+        }
+        world.gash?.(line, 0.35, 0.38, { later: true });
+      }
+    }
+    if (dig && (smash || quake)) world.tellDug?.(Infinity, 2, true);
+    if (dig) ruin?.heave?.(x, z, smash ? 2.8 : quake ? 3.0 : 1.1, {
+      sods: smash ? 11 : quake ? 9 : 2, clods: smash ? 22 : quake ? 18 : 4, power: smash ? 0.95 : quake ? 0.82 : 0.5,
+    });
+    ruin?.blast?.(tmp.copy(point).setY(point.y + (kind === 'sweep' ? 1.25 : 0.7)), smash ? 7.2 : quake ? 9.1 : 3.7,
+      smash ? 2.1 : quake ? 1.47 : 1.18);
+    world.mark?.(x, z, smash ? 3.5 : quake ? 3.2 : 1.6, 1, -0.85);
+  }
+
+  function sweepGround(t0, t1) {
+    for (const at of [0.17, 0.49, 0.82]) {
+      if (t0 >= at || t1 < at) continue;
+      strikePose('sweep', at, fromGrip, fromTip);
+      fromTip.y = floor(fromTip.x, fromTip.z) + 0.18;
+      alterGround('sweep', fromTip);
+      debris(fromTip, 0.62, 'earth', Math.cos(s.yaw), -Math.sin(s.yaw));
+    }
+  }
+
+  function trackStaff(info, t0, t1) {
+    if (info.kind === 'smash' && t1 < 0.55) return null;
+    const pieces = Math.max(1, Math.ceil((t1 - t0) * 16));
+    const parts = info.kind === 'smash' ? SMASH_TRACK : SWEEP_TRACK;
+    for (let i = 0; i < pieces; i++) {
+      const start = lerp(t0, t1, i / pieces), end = lerp(t0, t1, (i + 1) / pieces);
+      strikePose(info.kind, start, fromGrip, fromTip);
+      strikePose(info.kind, end, toGrip, toTip);
+      if (info.kind === 'smash' && cross(toGrip, toTip, 0.50, info)) return end;
+      for (const part of parts) {
+        trackA.copy(fromGrip).lerp(fromTip, part);
+        trackB.copy(toGrip).lerp(toTip, part);
+        if (cross(trackA, trackB, part === 1 ? 0.69 : 0.60, info)) {
+          if (info.kind === 'sweep') sweepGround(t0, start);
+          return end;
+        }
+      }
+    }
+    if (info.kind === 'sweep') sweepGround(t0, t1);
+    return null;
+  }
+
+  function quakeProgress(t) {
+    return clamp((t - 0.18) / (ATTACKS[2].strike - 0.18), 0, 1);
+  }
+
+  function quake(info, before) {
+    if (s.t < 0.18) return;
+    if (!s.stomped) {
+      s.stomped = true;
+      const p = place(target, 1.34, 0, 0.15);
+      p.y = floor(p.x, p.z);
+      alterGround('quake', p);
+      debris(p, 1.62, 'earth');
+      pulse(1.32, 0.062);
+      cue('hit', p, { attack: info.kind });
+    }
+    if (s.waveGuard || s.caught) return;
+    const feet = walker.feet, dx = feet.x - base.x, dz = feet.z - base.z, far = Math.hypot(dx, dz);
+    if (far > QUAKE_RADIUS || far + 0.35 < quakeProgress(before) * QUAKE_RADIUS) return;
+    const limit = quakeProgress(s.t) * QUAKE_RADIUS;
+    const lo = Math.min(far, quakeProgress(before) * QUAKE_RADIUS);
+    const hi = Math.min(far, limit);
+    if (hi <= lo && far > 0.01) return;
+    const x = far > 0.01 ? dx / far : Math.sin(s.yaw), z = far > 0.01 ? dz / far : Math.cos(s.yaw);
+    trackA.set(base.x + x * lo, 0, base.z + z * lo);
+    trackB.set(base.x + x * hi, 0, base.z + z * hi);
+    trackA.y = floor(trackA.x, trackA.z) + 0.54;
+    trackB.y = floor(trackB.x, trackB.z) + 0.54;
+    s.waveGuard = cross(trackA, trackB, 0.32, info, limit >= far - 0.2 && feet.y - floor(feet.x, feet.z) < 0.86);
+  }
+
+  function finishAttack(info, end, parried) {
+    s.end = end;
+    if (!parried && info.kind === 'smash') {
+      const feet = walker.feet, dx = feet.x - target.x, dz = feet.z - target.z;
+      if (!s.caught && Math.hypot(dx, dz) < SMASH_RADIUS + 0.30 && Math.abs(feet.y - target.y) < 1.55) {
+        trackA.copy(target).setY(target.y + 0.39);
+        trackB.copy(feet).setY(feet.y + 0.76);
+        cross(trackA, trackB, 0.25, info);
+      }
+      alterGround('smash', target);
+      debris(target, 1.78, 'earth', Math.sin(s.yaw), Math.cos(s.yaw));
+      cue('hit', target, { attack: info.kind });
+      pulse(1.84, 0.084);
+    } else if (!parried && info.kind === 'sweep') {
+      cue('hit', toTip, { attack: info.kind, power: 0.67 });
+      pulse(0.74, 0.034);
+    }
+    phase('recover');
+  }
+
+  function move(dt) {
+    const feet = walker.feet, dx = feet.x - base.x, dz = feet.z - base.z, far = Math.hypot(dx, dz);
+    const active = Math.hypot(feet.x - homeX, feet.z - homeZ) < LEASH + 14;
+    if (far > 0.05) s.yaw = turn(s.yaw, Math.atan2(dx, dz), dt * 2.5);
+    const info = ATTACKS[s.next];
+    if (active && s.t >= s.wait && far <= info.range && feet.y - base.y < 5.4) {
+      attack();
+      return;
+    }
+    const tx = active ? feet.x : homeX, tz = active ? feet.z : homeZ;
+    const need = active ? far > Math.min(info.range - 1.4, 8.2) : Math.hypot(base.x - homeX, base.z - homeZ) > 1.4;
+    if (!need) return;
+    const d = Math.hypot(tx - base.x, tz - base.z) || 1;
+    let x = base.x + (tx - base.x) / d * dt * 3.05, z = base.z + (tz - base.z) / d * dt * 3.05;
+    const leash = Math.hypot(x - homeX, z - homeZ);
+    if (leash > LEASH) {
+      x = homeX + (x - homeX) * LEASH / leash;
+      z = homeZ + (z - homeZ) * LEASH / leash;
+    }
+    if (Math.hypot(x - base.x, z - base.z) < dt * 0.30) return;
+    const before = Math.floor(s.stride / Math.PI);
+    s.stride += dt * 4.35;
+    s.gait = Math.min(1, s.gait + dt * 9);
+    base.x = x;
+    base.z = z;
+    if (Math.floor(s.stride / Math.PI) !== before && far < 32) {
+      place(tmp, before % 2 ? 1.26 : -1.26, 0, 0.88);
+      tmp.y = floor(tmp.x, tmp.z);
+      debris(tmp, 0.24, 'earth');
+      cue('step', tmp);
+      pulse(0.29, 0);
+    }
+  }
+
+  function update(dt, realDt = dt, canAct = true) {
+    if (dt <= 0 || !canAct || !walker) {
+      sync();
+      return;
+    }
+    if (s.phase === 'sleep') {
+      if (Math.hypot(walker.feet.x - base.x, walker.feet.z - base.z) < WAKE_RANGE) wake(walker.feet);
+      else { sync(); return; }
+    }
+    s.stop = Math.max(0, s.stop - realDt);
+    s.shake *= Math.exp(-realDt * 5.5);
+    s.hurt *= Math.exp(-realDt * 6);
+    s.recoil *= Math.exp(-dt * 7);
+    s.flash *= Math.exp(-dt * 8);
+    s.gait = Math.max(0, s.gait - dt * 4);
+    s.age += dt;
+    const before = s.t;
+    s.t += dt;
+    const info = ATTACKS[s.attack];
+    if (Math.abs(s.kx) + Math.abs(s.kz) > 0.025) {
+      const drop = Math.exp(-dt * 5.0);
+      walker.shove(s.kx * (1 - drop) / 5, s.kz * (1 - drop) / 5);
+      s.kx *= drop;
+      s.kz *= drop;
+    }
+    const ground = floor(base.x, base.z);
+    base.y += (ground - base.y) * (1 - Math.exp(-dt * 10));
+    if (s.phase === 'wake' && s.t >= 1.82) {
+      s.wait = 0.28;
+      phase('idle');
+    } else if (s.phase === 'idle') {
+      move(dt);
+    } else if (s.phase === 'windup' && s.t >= info.windup) {
+      phase('strike');
+    } else if (s.phase === 'strike') {
+      const p = ratio(s.t, info.strike);
+      if (info.kind === 'quake') {
+        quake(info, before);
+        if (p >= 1) finishAttack(info, 1, false);
+      } else {
+        const blockAt = trackStaff(info, ratio(before, info.strike), p);
+        if (blockAt !== null || p >= 1) finishAttack(info, blockAt ?? 1, blockAt !== null);
+      }
+    } else if (s.phase === 'recover' && s.t >= info.recover) {
+      s.wait = 0.38;
+      phase('idle');
+    } else if (s.phase === 'down' && before < 0.72 && s.t >= 0.72) {
+      place(tmp, 3, 0, 0);
+      tmp.y = floor(tmp.x, tmp.z);
+      debris(tmp, 1.52, 'earth');
+      ruin?.heave?.(tmp.x, tmp.z, 2.6, { sods: 8, clods: 13, power: 0.7 });
+      pulse(1.5, 0.074);
+    } else if (s.phase === 'down' && s.t >= 8) {
+      clear();
+    }
+    sync();
+  }
+
+  function nearby() {
+    if (!walker) return 0;
+    return 1 - clamp((Math.hypot(walker.feet.x - base.x, walker.feet.z - base.z) - 8) / 28, 0, 1);
+  }
+
+  clear();
+  return {
+    base, centre, radius: RADIUS,
+    get phase() { return s.phase; },
+    get health() { return s.health; },
+    get shake() { return s.shake * nearby(); },
+    get fov() { return Math.max(6.2 * s.hurt, 2.2 * s.shake) * nearby(); },
+    get pace() { return lerp(0.09, 1, (1 - Math.min(1, s.stop / 0.09)) ** 2); },
+    update, clear, damage, hitSegment,
+    memory() { return { ...s, base: base.toArray(), target: target.toArray() }; },
+    restore(snapshot) {
+      if (!snapshot) return;
+      const { base: feet, target: aim, ...state } = snapshot;
+      s = state;
+      base.fromArray(feet);
+      target.fromArray(aim);
+      sync();
     },
   };
-  return api;
 }

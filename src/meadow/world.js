@@ -5,6 +5,7 @@
 // It is small, and what is in it is put there by hand. Only the grass, the flowers and the far woods are scattered.
 import * as THREE from 'three';
 import { GARDENS, LANES, PADS, YARDS } from '../structures.js';
+import { LANDMARK_LANES, LANDMARK_PADS, LANDMARK_SITES, LANDMARK_YARDS } from '../landmarks.js';
 import { noise, rng } from '../noise.js';
 import { ball, block, knead, put, roll, sstep } from '../shape.js';
 import { AIR, GROUND, MAP, SUN, shadowed } from '../air.js';
@@ -22,6 +23,7 @@ const HILL = [4, 72, 27, 9];
 /** Whether a place is on the hill: the one piece of land the Cleave cuts, for now. */
 const onHill = (x, z) => Math.hypot(x - HILL[0], z - HILL[1]) < HILL[2] + 3;
 const STREAM = [[-140, 22], [-70, 12], [-34, 7], [-14, 2.5], [0, 4.5], [10, 3.5], [19, 5], [34, 1], [60, -8], [140, -24]];
+const SANDBOX_STREAM = [...STREAM.slice(0, 7), [31, 5.8], [42, 6.5], [51, 3.1], ...STREAM.slice(8)];
 const WAY = [[0, 36], [-1, 26], [-3, 16], [-1.5, 8], [0, 4.5], [1.5, -2], [0.5, -12], [3, -22], [5, -30]];
 const STEPS = [[-0.9, 6.3], [-0.4, 5.2], [0.1, 4.2], [0.5, 3.2], [0.9, 2.3]];
 
@@ -40,14 +42,12 @@ function along(line) {
     return Math.sqrt(best);
   };
 }
-const streamLine = new THREE.CatmullRomCurve3(STREAM.map(([x, z]) => V(x, 0, z))).getPoints(90).map((p) => [p.x, p.z]);
+const lineDistance = (line, steps) => along(new THREE.CatmullRomCurve3(line.map(([x, z]) => V(x, 0, z))).getPoints(steps).map((p) => [p.x, p.z]));
 const wayLine = new THREE.CatmullRomCurve3(WAY.map(([x, z]) => V(x, 0, z))).getPoints(60).map((p) => [p.x, p.z]);
-const nearStream = along(streamLine), nearWay = along(wayLine);
-/** How far inside the water's edge (x, z) is: above 0 in the stream or the pond. */
-const wet = (x, z) => Math.max(1.7 - nearStream(x, z), POND[2] - Math.hypot(x - POND[0], z - POND[1]) + 1.2 * noise(x * 0.3, z * 0.3));
+const nearWay = along(wayLine);
 
-function raw(x, z) {
-  const w = wet(x, z), r = Math.hypot(x - HOME[0], z - HOME[1]);
+function raw(x, z, w) {
+  const r = Math.hypot(x - HOME[0], z - HOME[1]);
   // (the land lies low and level by the water, and rolls away from it)
   const roll_ = sstep(-1, -14, w);
   let h = 0.42 + (1.5 * noise(x * 0.014 + 2, z * 0.014) + 0.55 * noise(x * 0.045 + 7, z * 0.045) + 2.1) * roll_;
@@ -74,27 +74,40 @@ export function dugAt(x, z) {
   return (dugMap[k] * (1 - fu) + dugMap[k + 1] * fu) * (1 - fv) + (dugMap[k + DN] * (1 - fu) + dugMap[k + DN + 1] * fu) * fv;
 }
 
-// Where something is built the ground is made level for it, easing back into the meadow round about (structures.js).
-let levelled = false;
-export function ground(x, z) {
-  if (!levelled) {
-    levelled = true;
-    const groups = {};
-    for (const p of PADS) { p.y = raw(p.x, p.z); (groups[p.group ?? p.name] ??= []).push(p); }
-    for (const list of Object.values(groups)) { const y = list.reduce((a, p) => a + p.y, 0) / list.length; for (const p of list) p.y = y; }
+function terrain(sandbox) {
+  const stream = lineDistance(sandbox ? SANDBOX_STREAM : STREAM, 90);
+  const wet = (x, z) => {
+    const width = sandbox ? 1.7 + 1.2 * sstep(14, 0, Math.abs(x - LANDMARK_SITES.bridge[0])) : 1.7;
+    return Math.max(width - stream(x, z), POND[2] - Math.hypot(x - POND[0], z - POND[1]) + 1.2 * noise(x * 0.3, z * 0.3));
+  };
+  const height = (x, z) => raw(x, z, wet(x, z));
+  const pads = (sandbox ? [...PADS, ...LANDMARK_PADS] : PADS).map((p) => ({ ...p, y: height(p.x, p.z) }));
+  const groups = {};
+  for (const p of pads) (groups[p.group ?? p.name] ??= []).push(p);
+  for (const list of Object.values(groups)) {
+    const y = list.reduce((sum, p) => sum + p.y, 0) / list.length;
+    for (const p of list) p.y = y;
   }
-  let h = raw(x, z);
-  for (const p of PADS) { const d = Math.hypot(Math.max(Math.abs(x - p.x) - p.hx, 0), Math.max(Math.abs(z - p.z) - p.hz, 0)); if (d < p.fall) h += (p.y - h) * (1 - sstep(0, p.fall, d)); }
-  return dugAny ? h + dugAt(x, z) : h;
+  const ground = (x, z) => {
+    let h = height(x, z);
+    for (const p of pads) { const d = Math.hypot(Math.max(Math.abs(x - p.x) - p.hx, 0), Math.max(Math.abs(z - p.z) - p.hz, 0)); if (d < p.fall) h += (p.y - h) * (1 - sstep(0, p.fall, d)); }
+    return dugAny ? h + dugAt(x, z) : h;
+  };
+  return { ground, pads, wet };
 }
-const laneLines = LANES.map((l) => along(new THREE.CatmullRomCurve3(l.map(([x, z]) => V(x, 0, z))).getPoints(24).map((p) => [p.x, p.z])));
-const nearLane = (x, z) => Math.min(...laneLines.map((f) => f(x, z)));
+const duelTerrain = terrain(false), sandboxTerrain = terrain(true);
+export const { ground } = duelTerrain;
+const laneLines = LANES.map((l) => lineDistance(l, 24));
+const sandboxLanes = [...laneLines, ...LANDMARK_LANES.map((l) => lineDistance(l, 24))];
 const inside = (list, x, z) => Math.max(...list.map(([x0, z0, x1, z1]) => Math.min(x - x0, x1 - x, z - z0, z1 - z)));
 
 // What is under the meadow, going down: topsoil, earth, clay, stone.
 const EARTH = ['#3a2b20', '#80603f', '#b89060', '#6e5a48'].map((hex) => { const c = new THREE.Color(hex); return `vec3(${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)})`; });
 
-export async function createWorld({ air, scene, say, turn, grade = null }) {
+export async function createWorld({ air, scene, say, turn, grade = null, sandbox = false }) {
+  const expanded = typeof sandbox === 'function' ? sandbox() : sandbox;
+  const { ground, pads, wet } = expanded ? sandboxTerrain : duelTerrain;
+  const lanes = expanded ? sandboxLanes : laneLines;
   const U = air.uniforms, group = new THREE.Group(), R = rng(4242), any = (list) => list[Math.floor(R() * list.length)];
   const paint = createPaint(air), dabs = createDabs(paint.leaf, paint.leafDepth), solids = createSolids(paint.solid, paint.solidDepth);
   const colliders = [], crowns = [], tmp = new THREE.Color(), nrm = V(0, 1, 0);
@@ -294,7 +307,9 @@ export async function createWorld({ air, scene, say, turn, grade = null }) {
       const x = MAP.x0 + ((i + 0.5) / N) * MAP.size, z = MAP.z0 + ((j + 0.5) / N) * MAP.size, k = (j * N + i) * 4, y = ground(x, z);
       madeAt[j * N + i] = y; h[(j * N + i) * 4] = THREE.DataUtils.toHalfFloat(y);
       // the path, the lanes that leave it for each door, and the yards trodden bare
-      const lane = Math.max(sstep(0.95, 0.35, nearLane(x, z) + 0.3 * noise(x * 0.7 + 9, z * 0.7)), 0.8 * sstep(-0.1, 0.6, inside(YARDS, x, z) + 0.5 * noise(x * 0.8, z * 0.8)));
+      const near = Math.min(...lanes.map((f) => f(x, z))), rough = 0.5 * noise(x * 0.8, z * 0.8);
+      const yard = Math.max(0.8 * sstep(-0.1, 0.6, inside(YARDS, x, z) + rough), expanded ? sstep(-0.1, 0.6, inside(LANDMARK_YARDS, x, z) + rough) : 0);
+      const lane = Math.max(sstep(0.95, 0.35, near + 0.3 * noise(x * 0.7 + 9, z * 0.7)), yard);
       const path = Math.max(sstep(1.25, 0.5, nearWay(x, z) + 0.35 * noise(x * 0.6, z * 0.6)), lane) * sstep(WATER + 0.05, WATER + 0.35, y), w = wet(x, z);
       const shore = sstep(-1.6, -0.2, w), ring = Math.hypot(x - CIRCLE[0], z - CIRCLE[1]);
       // flowers: thick in drifts, none on the path, the shore or among the stones
@@ -688,10 +703,10 @@ export async function createWorld({ air, scene, say, turn, grade = null }) {
   tree(31, 27, { h: 9.5, spread: 4.4, pal: WARM });
   tree(-5, -47, { h: 11, spread: 5 });
   tree(27, -39, { h: 9, spread: 4.2, pal: WARM });
-  tree(29, 11.5, { h: 8.5, spread: 3.8, lean: -0.8 });
+  tree(29, expanded ? 15.5 : 11.5, { h: 8.5, spread: 3.8, lean: -0.8 });
   tree(-36, -30, { h: 10, spread: 4.6 });
   tree(14, -44, { h: 8.5, spread: 3.8, pal: WARM });
-  for (const [x, z, h] of [[-40, -14, 17], [-44, -3, 15], [39, -26, 17], [43, -12, 14.5], [-33, -43, 16], [18, -55, 17.5], [-12, -58, 15.5], [-46, 12, 16], [46, 6, 15]]) pine(x, z, h);
+  for (const [x, z, h] of [[-40, -14, 17], [-44, -3, 15], [39, -26, 17], expanded ? [50, -18, 14.5] : [43, -12, 14.5], [-33, -43, 16], [18, -55, 17.5], [-12, -58, 15.5], expanded ? [-52, 20, 16] : [-46, 12, 16], expanded ? [53, 10, 15] : [46, 6, 15]]) pine(x, z, h);
   for (const [x, z, r] of [[-12.5, 12, 1.1], [15, 18.5, 0.9], [-20, 1, 1.0], [25.5, -10, 1.1], [-17, -22, 0.9], [9, 9.5, 0.8], [-7, -6, 0.9], [12, -20, 1.0], [-27, 13, 1.1], [33, 20, 1.0], [-3, -40, 0.9], [22, -33, 1.0], [26, 14, 0.8]]) bush(x, z, r, R() < 0.4 ? WARM : GREEN);
 
   // ===================================================================================================== rocks and stones
@@ -704,7 +719,7 @@ export async function createWorld({ air, scene, say, turn, grade = null }) {
     solids.add(put(g, x, ground(x, z) + s * (0.3 - sink), z, R() * 6), any(ROCK), { scale: 0.9 / s + 0.5, moss: 0.4 });
     if (s > 0.7) colliders.push({ x, z, r: s * 0.85 });
   }
-  for (const [x, z, s] of [[-5.5, 6.5, 0.9], [-7, 5.4, 0.5], [4.5, 2.2, 0.7], [6, 6.2, 1.1], [13, 1, 0.8], [27, 7, 1.3], [24.5, 11.5, 0.7], [-18, 6.5, 1.0], [-21, 3.2, 0.6], [-3.5, 20, 0.6], [8, -8, 1.4], [9.6, -9.6, 0.6], [-10, -14, 0.9], [18, -24, 1.2], [-25, -16, 1.5], [-26.6, -14.2, 0.7], [33, -2, 1.0], [-30, 8, 0.8]]) boulder(x, z, s);
+  for (const [x, z, s] of [[-5.5, 6.5, 0.9], [-7, 5.4, 0.5], [4.5, 2.2, 0.7], [6, 6.2, 1.1], [13, 1, 0.8], [27, 7, 1.3], [24.5, 11.5, 0.7], [-18, 6.5, 1.0], [-21, 3.2, 0.6], [-3.5, 20, 0.6], [8, -8, 1.4], [9.6, -9.6, 0.6], [-10, -14, 0.9], [18, -24, 1.2], [-25, -16, 1.5], [-26.6, -14.2, 0.7], expanded ? [30, -16.2, 1.0] : [33, -2, 1.0], [-30, 8, 0.8]]) boulder(x, z, s);
   // the ring of standing stones on the rise
   const stones = [];
   {
@@ -864,7 +879,18 @@ export async function createWorld({ air, scene, say, turn, grade = null }) {
   Object.assign(world_, {
     ground, colliders, home: HOME, edge: EDGE, water: WATER, trees, paint,
     /** The ground as it is walked on: frozen water bears a walker. */
-    walk(x, z, y) { let g = ground(x, z); if (caps.length) { const t = capTop(x, z, y); if (t !== null && t > g && (y === undefined || t <= y + 0.75)) g = t; } if (g < WATER && state[(Math.floor((z - MAP.z0) / (MAP.size / STATE)) * STATE + Math.floor((x - MAP.x0) / (MAP.size / STATE))) * 4 + 1] > 110) g = WATER + 0.02; if (!dugAny || dugAt(x, z) > -0.2) for (const f of floors) if (x > f.x0 && x < f.x1 && z > f.z0 && z < f.z1 && f.y > g) g = f.y; return g; },
+    walk(x, z, y) {
+      let g = ground(x, z);
+      if (caps.length) { const t = capTop(x, z, y); if (t !== null && t > g && (y === undefined || t <= y + 0.75)) g = t; }
+      if (g < WATER && state[(Math.floor((z - MAP.z0) / (MAP.size / STATE)) * STATE + Math.floor((x - MAP.x0) / (MAP.size / STATE))) * 4 + 1] > 110) g = WATER + 0.02;
+      for (const f of floors) {
+        if (x < f.x0 || x > f.x1 || z < f.z0 || z > f.z1 || f.y <= g) continue;
+        if (f.piece !== undefined) {
+          if (f.standing?.() && (y === undefined || f.y <= y + 0.75)) g = f.y;
+        } else if (!dugAny || dugAt(x, z) > -0.2) g = f.y;
+      }
+      return g;
+    },
     /** The parts trees are grown in. */
     parts,
     /** The ground is torn bare about a place (where a tree was pulled up). */
@@ -1009,7 +1035,7 @@ export async function createWorld({ air, scene, say, turn, grade = null }) {
      * there is lowered to the sheet, and what was above it becomes a piece of its own, its turf on top and the layers
      * of the earth on its underside, as on the face it was cut from. That piece is lifted, hangs a moment, and goes
      * the way `slide` says, in blocks that break off as they lose what is under them (`slide`, below).
-     * Says whether anything was taken off. (Only a sheet that lies somewhat level takes a top off; not under buildings.)
+     * Says whether anything was taken off. The observatory stands on unlevelled ground and goes with the cut.
      */
     cap({ eye, n, e1, e2, theta, reach, slide }) {
       if (n.y < 0.3) return false;
@@ -1026,7 +1052,7 @@ export async function createWorld({ air, scene, say, turn, grade = null }) {
         // (within the sweep of the stroke, and no further than it reaches)
         const vx = x - eye.x, vy = y - eye.y, vz = z - eye.z, far = Math.hypot(vx, vy, vz), a = Math.atan2(vx * e2.x + vy * e2.y + vz * e2.z, vx * e1.x + vy * e1.y + vz * e1.z);
         if (far > reach || a < -0.03 || a > theta + 0.03) continue;
-        if (PADS.some((p) => Math.abs(x - p.x) < p.hx + p.fall && Math.abs(z - p.z) < p.hz + p.fall)) continue;
+        if (pads.some((p) => Math.abs(x - p.x) < p.hx + p.fall && Math.abs(z - p.z) < p.hz + p.fall)) continue;
         // (the hill only, for now: across the meadow a sheet took off every rise behind the buildings, which is not good enough yet)
         if (!onHill(x, z)) continue;
         all.set(c, t);
@@ -1115,7 +1141,7 @@ export async function createWorld({ air, scene, say, turn, grade = null }) {
         };
         cap.bodies.push(capBody(cap, [...blocks], 1e9));
         kept.cap = cap; caps.push(cap);
-        world_.onCap?.((x, z) => thick.has(at(z, MAP.z0) * DN + at(x, MAP.x0)), slide);
+        world_.onCap?.((x, z) => thick.has(at(z, MAP.z0) * DN + at(x, MAP.x0)), slide, n);
         world_.onDig?.(kept.box, 2);
         told = { pieces: pieces.length, blocks: (told?.blocks ?? 0) + blocks.length, cells: (told?.cells ?? 0) + thick.size, most: Math.max(told?.most ?? 0, most), mid: cap.mid };
       }
@@ -1286,6 +1312,7 @@ export async function createWorld({ air, scene, say, turn, grade = null }) {
     /** A terrace is laid: it is walked on at its own height, and nothing grows through it. */
     pave(f) {
       floors.push(f);
+      if (f.piece !== undefined) return;
       const at = (v, o) => Math.floor(((v - o) / MAP.size) * 512);
       for (let j = Math.max(0, at(f.z0 - 0.4, MAP.z0)); j <= Math.min(511, at(f.z1 + 0.4, MAP.z0)); j++) for (let i = Math.max(0, at(f.x0 - 0.4, MAP.x0)); i <= Math.min(511, at(f.x1 + 0.4, MAP.x0)); i++) { kindMap[(j * 512 + i) * 4] = 255; kindMap[(j * 512 + i) * 4 + 2] = 0; kindMap[(j * 512 + i) * 4 + 3] = 0; }
       U.tKind.value.needsUpdate = true;

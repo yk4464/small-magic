@@ -30,7 +30,7 @@ import { createHole } from './hole.js';
 import { createGather } from './gather.js';
 import { createZenith } from './zenith.js';
 import { createTwister } from './twister.js';
-import { createSpells, SPELLS, COLOSSUS } from './spells.js';
+import { createSpells, SPELLS } from './spells.js';
 import { createSound } from './sound.js';
 import { createTime } from './time.js';
 import { spellBar } from './hud.js';
@@ -43,6 +43,9 @@ import { createMusic, createHymn, createAnthem } from './music.js';
 import { glyph, kindOf, padNow, KINDS } from './pads.js';
 import { createCleave } from './cleave.js';
 import { createGiant } from './giant.js';
+import { createWardBrush } from './ward-brush.js';
+import { createPurple } from './purple.js';
+import { createShrine } from './shrine.js';
 
 const q = new URLSearchParams(location.search);
 const GRADE_NAMES = { auto: '自动', high: '高', medium: '中', low: '低' };
@@ -136,7 +139,10 @@ watchDpr();
 const scene = new THREE.Scene();
 lap('start');
 const air = createAir();
-const world = await createWorld({ air, renderer, scene, say, turn, grade });
+const wizardWorld = { get atlas() { return world.atlas; }, ground: (x, z) => world.ground(x, z), sunAt: (...args) => world.sunAt(...args) };
+const wizards = q.has('nowizard') ? null : await loadWizard({ air, world: wizardWorld, scene }).catch((e) => { console.warn('no wizard:', e?.message ?? e); return null; });
+if (duelling && !wizards) duelling = false;
+const world = await createWorld({ air, renderer, scene, say, turn, grade, sandbox: !duelling });
 const camera = new THREE.PerspectiveCamera(world.fov, innerWidth / innerHeight, 0.12, grade.distance);
 fitting.push(() => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
 // ?marks: a burnt patch and a frozen one by the start, to see that the ground takes what magic will write to it
@@ -150,12 +156,6 @@ const staff = q.has('nostaff') ? null : createStaff({ air, atlas: world.atlas })
 if (staff) { staff.resize(innerWidth / innerHeight); fitting.push(() => staff.resize(innerWidth / innerHeight)); }
 // Wizards: the figure every player is seen as. One is your own, seen only when the view is from behind him (V);
 // the other stands for another player, and for now goes through what a player does by himself, a few paces along the way.
-const wizards = q.has('nowizard') ? null : await loadWizard({ air, world, scene }).catch((e) => { console.warn('no wizard:', e?.message ?? e); return null; });
-// (no wizard in this copy: then there is no duel, and it is the sandbox whole, with its spells and its buildings)
-if (duelling && !wizards) {
-  duelling = false;
-  console.info('Duel: none, since public/people/wizard.glb is not here. MISSING_ASSETS.md in the repo says what he is and how to get him. The sandbox plays as it is.');
-}
 const other = wizards?.make() ?? null, me = wizards?.make() ?? null;
 if (other) { const s = world.start; other.place(s.x + Math.sin(s.yaw) * 7, s.z + Math.cos(s.yaw) * 7, s.yaw + Math.PI); }
 const drill = other && !q.has('still') && !duelling ? rehearse(other, world) : null;
@@ -299,13 +299,18 @@ const zenith = !duelling ? createZenith({ air, world, fx, ruin, scene, fire, hea
 // (Zenith's music)
 const anthem = zenith && !testing && !q.has('nosound') && !q.has('nomusic') ? createAnthem({ ctx: () => sound?.ctx }) : null;
 const hymn = gather && !testing && !q.has('nosound') && !q.has('nomusic') ? createHymn({ ctx: () => sound?.ctx }) : null;
-const time = createTime({ air, world, fx, fire, ruin, blast, hole, twister, scene });
+const heardArcane = (what, o) => sound?.cue(what, o);
+const ward = !duelling ? createWardBrush({ air, world, scene, fx, heard: heardArcane }) : null;
+if (ruin) ruin.ward = ward;
+const giant = !duelling ? createGiant({ air, world, ruin, fx, scene, walker, ward, heard: heardArcane }) : null;
+const purple = !duelling ? createPurple({ air, world, ruin, fx, scene, giant, ward, heard: heardArcane }) : null;
+const shrine = !duelling ? createShrine({ air, world, ruin, fx, scene, giant, ward, heard: heardArcane }) : null;
+const time = createTime({ air, world, fx, fire, ruin, blast, hole, twister, scene, actors: [ward, giant, purple, shrine].filter(Boolean) });
 fitting.push(() => time.resize(innerHeight * renderer.getPixelRatio()));
 // (the Cleave draws its stroke in the scene and runs its own instant; its sounds go to the sound, which is made further down)
 const cutTip = document.getElementById('cut-tip');
-const giant = staff && !duelling && COLOSSUS ? createGiant({ air, world, ruin, fx, scene, wizards, heard: (what, o) => sound?.cue(what, o) }) : null;
-const cleave = staff && !duelling ? createCleave({ air, world, ruin, fx, scene, camera, heard: (what, o) => sound?.cue(what, o) }) : null;
-const spells = staff && !duelling ? createSpells({ world, air, fx, fire, staff, beam, ruin, blast, hole, twister, time, cleave, giant, gather, zenith, camera, walker, dom: renderer.domElement, canCast: () => begun && !paused && !deaf, onSelect: (i) => { spellsBar.select(i); if (SPELLS[i]?.key === 'gather') hymn?.ready(); if (SPELLS[i]?.key === 'zenith') anthem?.ready(); } }) : null;
+const cleave = staff && !duelling ? createCleave({ air, world, ruin, fx, scene, camera, giant, heard: heardArcane }) : null;
+const spells = staff && !duelling ? createSpells({ world, air, fx, fire, staff, beam, ruin, blast, hole, twister, time, cleave, giant, gather, zenith, ward, purple, shrine, camera, walker, dom: renderer.domElement, canCast: () => begun && !paused && !deaf, onSelect: (i) => { spellsBar.select(i); if (SPELLS[i]?.key === 'gather') hymn?.ready(); if (SPELLS[i]?.key === 'zenith') anthem?.ready(); } }) : null;
 spellsBar.select(spells?.selected ?? 0);
 fitting.push(() => post.resize());
 lap('staff');
@@ -344,8 +349,9 @@ const wideQ = new THREE.Quaternion(), wideM = new THREE.Matrix4();
 function resetMeadow() {
   if (!spells || duel) return;
   if (resetTip) { resetTip.classList.add('done'); setTimeout(() => resetTip.classList.remove('done'), 450); }
-  spells.reset();
   time.forget();
+  spells.reset();
+  giant?.clear();
   // (the ground first, filled where it was dug: then what stands on it is put back)
   world.unbare(0);
   world.unboil?.();
@@ -395,9 +401,12 @@ function tick(dt) {
   // (a blast all but stops time for the instant it lands)
   // (and the spell of time stops it, and winds it back)
   // (and the Cleave stops it for its instant)
-  const pace = clock.pace * blast.pace * hole.pace * time.pace * (cleave?.pace ?? 1) * (giant?.pace ?? 1) * (gather?.pace ?? 1) * (zenith?.pace ?? 1), back = time.back;
+  const worldPace = clock.pace * blast.pace * hole.pace * time.pace * (cleave?.pace ?? 1) * (gather?.pace ?? 1) * (zenith?.pace ?? 1);
+  const wardPace = ward?.pace ?? 1, purplePace = purple?.pace ?? 1, shrinePace = shrine?.pace ?? 1;
+  const pace = worldPace * Math.min(wardPace, giant?.pace ?? 1, purplePace, shrinePace), back = time.back;
   // (a singularity opens the eye wider)
-  const fovNow = world.fov + hole.fov + (gather?.fov ?? 0) + (zenith?.fov ?? 0) + (duel?.fov ?? 0) + (cleave?.fov ?? 0) + (giant?.fov ?? 0) + (duel ? 0 : 9 * Math.sin(Math.PI * Math.min(1, hop.t / RULES.dash.takes)));
+  const fovNow = world.fov + hole.fov + (gather?.fov ?? 0) + (zenith?.fov ?? 0) + (duel?.fov ?? 0) + (cleave?.fov ?? 0) + (giant?.fov ?? 0)
+    + (ward?.fov ?? 0) + (purple?.fov ?? 0) + (shrine?.fov ?? 0) + (duel ? 0 : 9 * Math.sin(Math.PI * Math.min(1, hop.t / RULES.dash.takes)));
   if (Math.abs(camera.fov - fovNow) > 0.01) { camera.fov = fovNow; camera.updateProjectionMatrix(); }
   air.uniforms.uNow.value += dt * pace - dt * back;
   const inp = input.read(dt);
@@ -413,11 +422,9 @@ function tick(dt) {
   if (resetTip && !resetTip.hidden) resetTip.style.setProperty('--g', inp.resetHold ?? 0);
   // (while the Cleave is drawn the look moves its brush, and the view holds still)
   // (and while its brush is out he stands where he is; the right button, or a pad's left trigger, puts it away)
-  if (cleave?.locked && inp.strafe) cleave.cancel();
-  if (cleave?.steer(inp.look.x, inp.look.y)) { inp.look.x = 0; inp.look.y = 0; inp.move.x = 0; inp.move.y = 0; inp.jump = inp.jumpHeld = false; inp.sprint = false; inp.dash = false; inp.spell = 0; }
+  if (inp.strafe) { if (cleave?.locked) cleave.cancel(); if (ward?.locked) spells?.cancelArcane(); }
+  if (cleave?.steer(inp.look.x, inp.look.y) || ward?.steer(inp.look.x, inp.look.y)) { inp.look.x = 0; inp.look.y = 0; inp.move.x = 0; inp.move.y = 0; inp.jump = inp.jumpHeld = false; inp.sprint = false; inp.dash = false; inp.spell = 0; }
   if (cutTip) cutTip.hidden = cleave?.phase !== 'aim';
-  // (while the giant stands they stand where they are, and turn: he turns with them)
-  if (giant?.locked) { inp.move.x = 0; inp.move.y = 0; inp.jump = inp.jumpHeld = false; inp.sprint = false; inp.dash = false; inp.spell = 0; }
   // (and while Zenith holds them in the sky they hang where they are, and look about)
   if (zenith?.locked) { inp.move.x = 0; inp.move.y = 0; inp.jump = inp.jumpHeld = false; inp.sprint = false; inp.dash = false; inp.spell = 0; }
   // (the Cleave's stopped and slowed time is his as well: he walks, jumps and falls as slowly as the world goes, and
@@ -448,9 +455,8 @@ function tick(dt) {
     camera.position.y = Math.max(camera.position.y + 0.22, world.ground(camera.position.x, camera.position.z) + 0.35);
     if (!me) followOffset.sub(camera.position).negate();
   } else if (!free) anchor.copy(camera.position);
-  // (the giant: the eye is taken back and up behind him, so that he, they and what he strikes are all in it)
   // (and Zenith: back behind whoever hangs in the sky under their sun)
-  const farView = giant && giant.view.k > 0 ? giant.view : zenith && zenith.view.k > 0 ? zenith.view : null, wide = !free && farView ? farView.k : 0;
+  const farView = zenith && zenith.view.k > 0 ? zenith.view : null, wide = !free && farView ? farView.k : 0;
   if (wide > 0) { camera.updateMatrixWorld(true); wideQ.setFromRotationMatrix(wideM.lookAt(farView.eye, farView.target, camera.up)); camera.position.lerp(farView.eye, wide); camera.quaternion.slerp(wideQ, wide); followOffset.multiplyScalar(1 - wide); }
   camera.updateMatrixWorld(true);
   world.update(dt, walker.feet, camera, walker.speed);
@@ -471,10 +477,11 @@ function tick(dt) {
   // (what the Cleave cut off the land: hung by the clock on the wall, slid by the world's)
   world.slide?.(dt * pace, dt, fx, ruin?.heave);
   if (spells) spells.update(dt * pace, dt); else { blast.update(dt * pace, dt, camera.position); hole.update(dt * pace, dt, camera.position); twister.update(dt * pace, dt, camera.position); }
+  if (time.pace > 0) giant?.update(dt * worldPace * Math.min(wardPace, purplePace, shrinePace), dt, (begun || capture) && !paused && !deaf);
   // 用施法后的状态决定是否绘制震动，按下时停的这一帧也不推进摆动相位。
   const timeStopped = time.pace === 0;
   if (!timeStopped) {
-    const s = blast.shake + hole.shake + (gather?.shake ?? 0) + (zenith?.shake ?? 0) + twister.shake * 0.5 + (duel?.shake ?? 0) + (cleave?.shake ?? 0) * 0.8 + (giant?.shake ?? 0) * 0.6;
+    const s = blast.shake + hole.shake + (gather?.shake ?? 0) + (zenith?.shake ?? 0) + twister.shake * 0.5 + (duel?.shake ?? 0) + (cleave?.shake ?? 0) * 0.8 + (giant?.shake ?? 0) * 0.6 + (ward?.shake ?? 0) + (purple?.shake ?? 0) + (shrine?.shake ?? 0);
     if (s > 0.002) {
       shaking += dt;
       camera.rotateX(Math.sin(shaking * 61) * Math.sin(shaking * 37 + 1) * 0.03 * s);
@@ -493,7 +500,7 @@ function tick(dt) {
   hymn?.drive(gather, sound ? sound.quiet : true, dt);
   anthem?.drive(zenith, sound ? sound.quiet : true, dt);
   // (the rim of the spell in hand fills as it is gathered, and stands full while it is poured or held open)
-  if (spells) { const c = spells.cast; spellsBar.charge(time.phase !== 'idle' ? time.left : c.holding ? c.charge : blast.charge > 0 ? blast.charge : cleave?.charge > 0 ? cleave.charge : giant?.charge > 0 ? giant.charge : zenith?.heat > 0 ? zenith.heat : gather?.heat > 0 ? gather.heat : c.pour || hole.phase === 'open' || twister.phase === 'gather' || twister.phase === 'live' ? 1 : 0); }
+  if (spells) { const c = spells.cast; spellsBar.charge(time.phase !== 'idle' ? time.left : c.holding ? c.charge : blast.charge > 0 ? blast.charge : cleave?.charge > 0 ? cleave.charge : zenith?.heat > 0 ? zenith.heat : gather?.heat > 0 ? gather.heat : c.pour || hole.phase === 'open' || twister.phase === 'gather' || twister.phase === 'live' ? 1 : 0); }
   // (the day goes dark red for a blast being gathered, and violet for a singularity)
   // (and the grey of a storm for a whirlwind)
   post.doomWarm = 0;
@@ -501,13 +508,17 @@ function tick(dt) {
   else if (hole.dark > blast.dark) { post.doom = hole.dark; const g = hole.gone; post.doomTint(0.07 * (1 - g), 0.035 * (1 - g), 0.3 * (1 - 0.9 * g), 0.22 * (1 - g)); } else { post.doom = blast.dark; post.doomTint(0.5, 0.06, 0.05); }
   // (and a deep gold for Gather, while something stands before the sun)
   if (gather && gather.dark > Math.max(twister.dark, hole.dark, blast.dark)) { post.doomWarm = 1; post.doom = gather.dark; post.doomTint(0.3, 0.23, 0.13, 0.55); }
+  const oldDoom = Math.max(twister.dark, hole.dark, blast.dark, gather?.dark ?? 0);
+  if ((purple?.dark ?? 0) > oldDoom) { post.doomWarm = 0; post.doom = purple.dark; post.doomTint(0.15, 0.055, 0.32, 0.18); }
+  if ((shrine?.dark ?? 0) > Math.max(oldDoom, purple?.dark ?? 0)) { post.doomWarm = 0; post.doom = shrine.dark; post.doomTint(0.39, 0.024, 0.045, 0.43); }
   post.sunDim = 1 - 0.8 * (gather?.cover ?? 0);
   post.time(time.on, time.gold, time.stopAge, time.releaseAge);
-  post.ink = !timeStopped && blast.ink !== 0 ? blast.ink : gather?.ink ?? 0; post.rewind = time.streak; post.white = Math.max(timeStopped ? 0 : blast.white, hole.white, twister.white, gather?.white ?? 0, zenith?.white ?? 0, duel?.white ?? 0); post.blaze = Math.max(blast.blaze * (1 - 0.88 * time.on), gather?.blaze ?? 0, zenith?.blaze ?? 0);
+  post.ink = !timeStopped && blast.ink !== 0 ? blast.ink : gather?.ink ?? 0; post.rewind = time.streak; post.white = Math.max(timeStopped ? 0 : blast.white, hole.white, twister.white, gather?.white ?? 0, zenith?.white ?? 0, duel?.white ?? 0, purple?.white ?? 0, shrine?.white ?? 0); post.blaze = Math.max(blast.blaze * (1 - 0.88 * time.on), gather?.blaze ?? 0, zenith?.blaze ?? 0);
   if (zenith?.shockP > 0) post.shock(camera, zenith.shockAt, zenith.shockR, zenith.shockP);
   else if (gather?.shockP > 0) post.shock(camera, gather.shockAt, gather.shockR, gather.shockP);
   else if (hole.shockP > 0) post.shock(camera, hole.centre, hole.shockR, hole.shockP); else post.shock(camera, blastAt.copy(blast.centre).setY(blast.centre.y + 3), blast.shockR, blast.shockP);
-  if (gather && gather.lens > 0 && hole.phase === 'idle') post.hole(camera, gather.centre, gather.radius * 0.75, gather.lens, gather.lensPull, 0, gather.radius * 3); else post.hole(camera, hole.centre, hole.radius, hole.power, hole.blur, hole.reach * 1.05);
+  if (purple?.lens > 0 && hole.phase === 'idle') post.hole(camera, purple.centre, purple.radius, purple.lens, 0.4, 0, purple.radius * 3);
+  else if (gather && gather.lens > 0 && hole.phase === 'idle') post.hole(camera, gather.centre, gather.radius * 0.75, gather.lens, gather.lensPull, 0, gather.radius * 3); else post.hole(camera, hole.centre, hole.radius, hole.power, hole.blur, hole.reach * 1.05);
   { const cp = gather?.post.on ? gather.post : cleave?.post; if (cp) post.cleave(cp); }
   post.dust(camera, zenith?.dust.on ? zenith.dust : gather?.dust);
   post.nova(zenith?.nova);
@@ -520,13 +531,13 @@ function tick(dt) {
 
 function drawFrame() {
   world.prepareRender();
-  post.render(scene, camera, free || (third && me) || (giant?.view.k ?? 0) > 0.03 || (zenith?.view.k ?? 0) > 0.03 ? null : staff, SUN);
+  post.render(scene, camera, free || (third && me) || (zenith?.view.k ?? 0) > 0.03 ? null : staff, SUN);
 }
 
 // (the measuring tools were written for a figure seen from behind: these are the same handles on one seen from within)
 const head = new THREE.Vector3();
 const lab = window.lab = {
-  grade, regrade, giant, gather, zenith, hymn, anthem, THREE, camera, input, post, renderer, scene, timings, world, walker, clock, air, fx, fire, flames, spells, ruin, blast, hole, twister, time, wizard: other, me, drill, duel, net, set third(v) { third = Boolean(v); }, get third() { return third; }, way: world.way, heightAt: world.ground, ground: world.ground, counts: world.counts,
+  grade, regrade, giant, gather, zenith, ward, purple, shrine, hymn, anthem, THREE, camera, input, post, renderer, scene, timings, world, walker, clock, air, fx, fire, flames, spells, ruin, blast, hole, twister, time, wizard: other, me, drill, duel, net, set third(v) { third = Boolean(v); }, get third() { return third; }, way: world.way, heightAt: world.ground, ground: world.ground, counts: world.counts,
   player: walker,
   follow: { get yaw() { return walker.yaw; }, set yaw(v) { walker.yaw = v; }, get pitch() { return walker.pitch; }, set pitch(v) { walker.pitch = v; }, want: 0, distance: 0, pivot: new THREE.Vector3() },
   doll: { man: { bones: { Head: { getWorldPosition: (v) => v.copy(walker.feet).setY(walker.feet.y + 1.66) } } } },
@@ -766,9 +777,9 @@ if (!capture) {
       title: '操作说明',
       text: `<div class="keys">${(device === 'pad' ? (duel
         ? [[G('ls'), '移动'], [G('rs'), '瞄准'], [G('south'), '跳跃，空中可再跳'], [G('r2'), `冲刺，按住 ${G('south')} 可向上冲刺`], [`点按 ${G('r1')}`, '闪电'], [`长按 ${G('r1')}`, '火球，蓄力越久威力越大'], [G('l2'), '护盾'], [G('west'), '石墙'], [G('north'), '引爆'], [`长按 ${G('l1')}`, '冰霜'], [G('r3'), '切换视角'], [G('start'), '暂停']]
-        : [[G('ls'), '移动'], [G('rs'), '转动视角'], [G('l3'), '奔跑'], [G('south'), '跳跃'], [G('east'), `冲刺，按住 ${G('south')} 可向上冲刺`], [G('r2'), '施法，可长按'], ...(COLOSSUS ? [[`${G('r2')}（选中巨像时）`, '巨像：按住蓄力，松开施放']] : []), [`${G('l1')} ${G('r1')}`, '切换法术'], [`点按 ${G('r2')}，再按住并转动 ${G('rs')}`, '斩切：停止时间，划出斩线后松开施放'], [G('l2'), '取消斩切'], ...(gather ? [[`面朝太阳，长按 ${G('r2')}`, '聚岩：松开后让岩球坠落'], ...(zenith ? [[`长按 ${G('r2')}（选中天顶时）`, '天顶：瞄准后松开投掷']] : [])] : []), [`长按 ${G('north')}`, '重置草原'], [G('r3'), '切换视角'], [G('start'), '暂停']])
+        : [[G('ls'), '移动'], [G('rs'), '转动视角'], [G('l3'), '奔跑'], [G('south'), '跳跃'], [G('east'), `冲刺，按住 ${G('south')} 可向上冲刺`], [G('r2'), '施法，可长按'], [`${G('l1')} ${G('r1')}`, '切换法术'], [`按住 ${G('r2')} 并转动 ${G('rs')}`, '防御：铺设晶格，松开固化'], [G('l2'), '取消斩切或护盾绘制'], [`长按 ${G('r2')} 再松开`, '茈：蓄力贯穿；伏魔御厨子：展开领域，再按收拢'], [`长按 ${G('north')}`, '重置草原'], [G('r3'), '切换视角'], [G('start'), '暂停']])
         : duel ? [['W A S D', '移动'], ['Space', '跳跃，空中可再跳'], ['Shift', '冲刺，配合 Space 向上冲刺'], ['点按鼠标左键', '闪电'], ['长按鼠标左键', '火球，蓄力越久威力越大'], ['鼠标右键', '护盾'], ['F', '石墙'], ['Q 或滚轮键', '引爆'], ['长按 E', '冰霜'], ['V', '切换视角'], ['P 或 Esc', '暂停'], ['M', '开关声音']]
-        : [['W A S D', '移动'], ['Shift', '冲刺，配合 Space 向上冲刺，长按奔跑'], ['Space', '跳跃'], ['鼠标左键', '施法，可长按'], [zenith ? '1 到 0 及 - 键，或滚轮' : COLOSSUS || gather ? '1 到 0，或滚轮' : '1 到 9，或滚轮', '切换法术'], ...(COLOSSUS ? [['选中巨像后，长按再松开', '巨像：召唤巨人打击标记处']] : []), ['9：点按，再拖动鼠标', '斩切：停止时间，划出斩线后松开施放'], ['鼠标右键', '取消斩切'], ...(gather ? [['0：面朝太阳，长按左键', '聚岩：松开后让岩球坠落'], ...(zenith ? [['-：长按左键', '天顶：瞄准后松开投掷']] : [])] : []), ['R', '重置草原'], ['V', '切换视角'], ['P 或 Esc', '暂停'], ['M', '开关声音'], ['H', '显示或隐藏操作提示']]).map(([a, b]) => key(a, b)).join('')}</div>`,
+        : [['W A S D', '移动'], ['Shift', '冲刺，配合 Space 向上冲刺，长按奔跑'], ['Space', '跳跃'], ['鼠标左键', '施法，可长按'], ['数字键、- = [ ] 或滚轮', '切换法术'], ['9：点按，再拖动鼠标', '斩切：划出斩线后松开施放'], ['=：按住左键拖动', '防御：铺设晶格，松开固化'], ['鼠标右键', '取消斩切或护盾绘制'], ['[：长按左键再松开', '茈：蓄力后贯穿瞄准方向'], [']：长按左键再松开', '伏魔御厨子：展开领域，再按收拢'], ['0：面朝太阳，长按左键', '聚岩：松开后让岩球坠落'], ['-：长按左键', '天顶：瞄准后松开投掷'], ['R', '重置草原'], ['V', '切换视角'], ['P 或 Esc', '暂停'], ['M', '开关声音'], ['H', '显示或隐藏操作提示']]).map(([a, b]) => key(a, b)).join('')}</div>`,
       lines: [BACK],
     }),
     settings: () => ({
@@ -828,7 +839,7 @@ if (!capture) {
     toTitle('main');
   };
   const menu = !testing ? createMenu({
-    root: lobby, name: '<span class="logo">小小魔法</span>', under: duel ? '巫师对决' : '一片草原，十一种法术', pages,
+    root: lobby, name: '<span class="logo">小小魔法</span>', under: duel ? '巫师对决' : `一片草原 · ${SPELLS.length} 种法术`, pages,
     hear: (what, l) => { if (l?.do !== 'menus') sound?.cue('menu', { set: SET.menu, what: what === 'choose' && ['practise', 'friend', 'quick', 'sandbox'].includes(l?.do) ? 'start' : what }); },
     act: (l, from) => {
       const act = l.do;

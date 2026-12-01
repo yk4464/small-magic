@@ -1,7 +1,7 @@
 // Sound. Every sound here is built from layers at the moment it is wanted. The first spells, footsteps and the place
 // have a part made in code: tones, noise shaped by filters, and the room they are heard in. Over those, where the
 // files are there, go recordings (public/audio, cut by tools/sounds.mjs; a game without them still sounds, thinner).
-// What came later (the Cleave, Gather, a duel's sounds, the menus') is recordings alone: silent without them.
+// The Cleave, Gather, most of the duel's sounds, and the menus use recordings.
 //
 // What everything passes through, in order: the world's sounds are mixed, hushed for the instant a blast lands,
 // dulled as ears are after one, pressed so that nothing clips, and let out. Two rooms are sent to: the air round
@@ -14,6 +14,7 @@ import { FALL, HEIGHTS } from './blast.js';
 import { SHUT } from './hole.js';
 import { BOB } from './player.js';
 import { SITES } from './structures.js';
+import { STOP_TRANSITION } from './time-visual.js';
 
 // The rate the sound is made at. A sound card may run at another (44.1 kHz is common, a headset on a call far lower):
 // the browser is asked for this one all the same and converts, so it sounds as it was made. If it will not, the
@@ -22,7 +23,41 @@ import { SITES } from './structures.js';
 const WANTED = 48000;
 // the six notes the circles of a blast are written to, lowest circle first
 const NOTES = [110.0, 130.81, 146.83, 164.81, 196.0, 220.0];
+const SPELL_NOTES = ['fire', 'frost', 'wind', 'growth', 'explosion', 'singularity', 'tornado', 'time'];
 const RECORDINGS = 'audio/';
+
+// 声部依次记录波形、频率起点、频率终点和峰值音量。噪声声部另带滤波器 Q 值。
+const ARCANE = {
+  wardBrush: {
+    begin: { length: 0.36, attack: 0.10, notes: [['sine', 660, 990, 0.21], ['sine', 995, 1490, 0.09]], air: 0.32 },
+    tile: { length: 0.15, attack: 0.008, notes: [['triangle', 970, 782, 0.15]], noise: ['white', 2400, 1400, 0.16, 2.3], interval: 0.07 },
+    seal: { length: 0.64, attack: 0.025, notes: [['sine', 440, 520, 0.30], ['triangle', 880, 1038, 0.14]], noise: ['pink', 850, 2500, 0.30, 1.1], air: 0.45 },
+    hit: { length: 0.29, attack: 0.006, notes: [['triangle', 590, 260, 0.27], ['sine', 1295, 1198, 0.16]], noise: ['white', 2700, 1050, 0.37, 1.6], interval: 0.09 },
+    break: { length: 0.57, attack: 0.004, notes: [['triangle', 430, 105, 0.28], ['sine', 1820, 420, 0.15]], noise: ['white', 3500, 450, 0.74, 1.2], air: 0.43 },
+    fade: { length: 0.38, attack: 0.065, notes: [['sine', 1120, 680, 0.12]], noise: ['pink', 2700, 950, 0.20, 1.3] },
+  },
+  purple: {
+    begin: { length: 0.56, attack: 0.24, notes: [['sine', 82, 143, 0.28], ['triangle', 181, 260, 0.17]], noise: ['pink', 300, 1100, 0.30, 1.8], air: 0.35 },
+    merge: { length: 0.4, attack: 0.18, notes: [['sine', 220, 84, 0.47], ['triangle', 460, 159, 0.20]], noise: ['white', 2200, 480, 0.35, 2.2], air: 0.38 },
+    fire: { length: 0.59, attack: 0.012, notes: [['sawtooth', 115, 40, 0.25], ['sine', 67, 39, 0.70]], noise: ['pink', 2600, 240, 0.90, 0.9], air: 0.32, hills: 0.28 },
+    impact: { length: 0.83, attack: 0.007, notes: [['sine', 69, 30, 0.88], ['triangle', 148, 42, 0.35]], noise: ['brown', 430, 71, 1.05, 0.8], air: 0.28, hills: 0.40 },
+    end: { length: 0.50, attack: 0.075, notes: [['sine', 204, 100, 0.24]], noise: ['pink', 1100, 260, 0.20, 1.2], air: 0.30 },
+  },
+  shrine: {
+    begin: { length: 0.56, attack: 0.15, notes: [['sine', 196, 207, 0.23], ['triangle', 293, 312, 0.15]], noise: ['pink', 440, 1150, 0.27, 1.7], air: 0.45 },
+    open: { length: 0.86, attack: 0.035, notes: [['sine', 196, 147, 0.39], ['triangle', 413, 391, 0.25]], noise: ['pink', 1300, 345, 0.60, 1.3], air: 0.55, hills: 0.27 },
+    slash: { length: 0.23, attack: 0.011, notes: [['triangle', 1530, 815, 0.17]], noise: ['white', 4900, 1060, 0.52, 2.1], interval: 0.095, air: 0.28 },
+    end: { length: 0.78, attack: 0.08, notes: [['sine', 391, 294, 0.22], ['sine', 293, 196, 0.17]], air: 0.62 },
+  },
+  giant: {
+    wake: { length: 0.94, attack: 0.24, notes: [['triangle', 48, 96, 0.33], ['sine', 76, 98, 0.27]], noise: ['brown', 160, 670, 0.64, 1.7], air: 0.34, hills: 0.28 },
+    windup: { length: 0.46, attack: 0.20, notes: [['triangle', 81, 132, 0.24]], noise: ['pink', 330, 2300, 0.68, 0.85], air: 0.25 },
+    hit: { length: 0.78, attack: 0.006, notes: [['sine', 74, 32, 0.73], ['triangle', 210, 71, 0.27]], noise: ['brown', 520, 97, 1.05, 1.0], air: 0.25, hills: 0.42 },
+    blocked: { length: 0.42, attack: 0.007, notes: [['triangle', 260, 170, 0.36], ['sine', 1580, 1510, 0.27]], noise: ['white', 1850, 680, 0.51, 1.8], air: 0.40 },
+    down: { length: 1.02, attack: 0.03, notes: [['sine', 59, 28, 0.85], ['triangle', 126, 54, 0.27]], noise: ['brown', 240, 63, 0.95, 1.0], hills: 0.42 },
+    step: { length: 0.27, attack: 0.008, notes: [['sine', 64, 38, 0.39]], noise: ['brown', 330, 100, 0.55, 1.2], interval: 0.14, hills: 0.14 },
+  },
+};
 
 export function createSound({ offline = 0 } = {}) {
   const AC = window.AudioContext ?? window.webkitAudioContext;
@@ -162,6 +197,50 @@ export function createSound({ offline = 0 } = {}) {
   function hear(p) {
     const dx = p.x - eye.x, dz = p.z - eye.z, d = Math.hypot(dx, dz);
     return { d, pan: d > 0.5 ? ((dx * eye.rx + dz * eye.rz) / d) * Math.min(1, d / 8) : 0, near: Math.max(0, 1 - d / 110) };
+  }
+
+  const arcaneVoices = [], arcaneLast = new Map();
+  const unit = (value) => Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
+  function arcaneCue(kind, o) {
+    const what = kind === 'giant' ? ({ rise: 'wake', swing: 'windup' }[o?.what] ?? o?.what) : o?.what;
+    if (!Object.hasOwn(ARCANE[kind], what)) return;
+    const event = ARCANE[kind][what], now = t(), last = arcaneLast.get(event) ?? -Infinity;
+    if (now - last < (event.interval ?? 0.05)) return;
+    const x = o.p?.x ?? o.p?.[0], z = o.p?.z ?? o.p?.[2];
+    const h = Number.isFinite(x) && Number.isFinite(z) ? hear({ x, z }) : { d: 0, near: 1, pan: 0 };
+    if (h.near <= 0) return;
+    for (let i = arcaneVoices.length - 1; i >= 0; i--) if (arcaneVoices[i] <= now) arcaneVoices.splice(i, 1);
+    if (arcaneVoices.length >= (event.interval ? 8 : 12)) return;
+
+    const strength = unit(o.energy ?? o.charge ?? o.power), count = unit(o.count / 12);
+    const pitch = (0.96 + R() * 0.08) * (1 + 0.24 * strength + 0.08 * count);
+    const at = now + Math.min(0.16, h.d / 343);
+    const { length, attack } = event;
+    const gain = (0.50 + 0.37 * strength + 0.13 * count) * h.near ** 1.25 / (1 + (h.d / 32) ** 2);
+    const bus = G(gain);
+    send(chain(bus, P(h.pan)), { air: event.air ?? 0.16, hills: event.hills });
+    arcaneLast.set(event, now);
+    arcaneVoices.push(at + length + 0.02);
+
+    const shape = (peak) => {
+      const e = G(0);
+      env(e.gain, at, [[0, 0.0001], [attack, peak], [length, 0.0001]], true);
+      e.connect(bus);
+      return e;
+    };
+    for (const [wave, from, to, peak] of event.notes) {
+      const osc = O(wave, from * pitch);
+      env(osc.frequency, at, [[0, from * pitch], [length * 0.78, to * pitch]], true);
+      osc.connect(shape(peak));
+      osc.start(at);
+      osc.stop(at + length + 0.02);
+    }
+    if (event.noise) {
+      const [kind, from, to, peak, q] = event.noise;
+      const band = F('bandpass', from * pitch, q);
+      env(band.frequency, at, [[0, from * pitch], [length * 0.82, to * pitch]], true);
+      chain(noise(kind, at, at + length + 0.02), band, shape(peak));
+    }
   }
 
   // ---- what is always there: wind over open ground
@@ -1094,18 +1173,13 @@ export function createSound({ offline = 0 } = {}) {
     if (what.startsWith('gather')) { moonCue(what, o); return; }
     if (what.startsWith('sun')) { sunCue(what, o); return; }
     if (what === 'windStop') { stopWind(); return; }
+    if (Object.hasOwn(ARCANE, what)) { arcaneCue(what, o); return; }
+    if (what === 'reset' || what === 'go') { clockCue(what, t()); return; }
     const at = t();
     // The Cleave: a soft glowing swoosh while the line is drawn; let go, a short ringing swoosh like a blade drawn,
     // and the world falls silent for the frozen instant; then the cut lands, a deep heavy hit, and stone grinds as
     // the halves begin to slide, with masonry breaking under it.
     // The meadow put back as it was: a soft rush of light, and leaves settling.
-    // The Colossus: a stand-in made of what is already recorded here, until he has sounds of his own.
-    if (what === 'giant') {
-      if (o.what === 'rise') play('glint', { at, gain: 0.5, rate: 0.5 });
-      else if (o.what === 'swing') play('slash', { at, gain: 0.6, rate: 0.45 });
-      else { play('boom', { at, gain: 0.9, rate: 0.7 }); play('slam', { at, gain: 1.0, rate: 0.4 }); }
-      return;
-    }
     if (what === 'cleave') {
       if (o.what === 'draw') { cleaveDraw?.stop(at + 0.05); cleaveDraw = play('glint', { at, gain: 0.3, rate: 1.05, air: 0.25, shape: [[0, 0.2], [0.25, 1], [1.4, 0.8], [2.8, 0.001]] }); return; }
       if (o.what === 'cancel') { cleaveDraw?.stop(at + 0.12); cleaveDraw = null; play('glint', { at, gain: 0.12, rate: 0.8, rev: true, low: 2500, shape: [[0, 1], [0.3, 0.001]] })?.stop(at + 0.35); return; }
@@ -1342,48 +1416,94 @@ export function createSound({ offline = 0 } = {}) {
   /** Something has happened that birds fly from: they are not heard for so many seconds, and then come back slowly. */
   let backIn = 16;
   // (`back`: how long they take to return: a long while after anything great, a few seconds after a small thing)
-  // ---- time, stopped and wound back. While it is stopped the world's own sound is dulled and set back, as through
-  // thick glass; the spell's own is not. A deep stroke as it stops, with the world's sound drawn away downward; a
-  // heavy clock, going slowly; wound back, the clock runs fast and breaths of noise grow and are cut off (sound
-  // heard backward); let go, the world's sound is let in again on a rising breath.
-  const timeBus = G(1); timeBus.connect(pre);
-  let tockIn = 0, tockAlt = false, swellIn = 0;
-  const tock = (at, alt, level) => {
-    const body = F('bandpass', alt ? 420 : 540, 5), low = F('lowpass', 1500, 0.6), e = G(0);
-    env(e.gain, at, [[0, 0.0001], [0.004, level], [0.09, level * 0.12], [0.3, 0.0001]], true);
-    chain(noise('white', at, at + 0.35), body, low, e, timeBus);
-    thud(at, level * 0.9, 0.3, timeBus);
+  // 时间机关的声音在耳滤波之后进入主混音。倒放使用同一段发条录波的反向样本。
+  const timeBus = G(1), clockSources = new Set();
+  timeBus.connect(pre);
+  const clockBuffer = (length, modes, grit) => {
+    const buffer = ctx.createBuffer(1, Math.floor(RATE * length), RATE), data = buffer.getChannelData(0);
+    for (let i = 0; i < data.length; i++) {
+      const s = i / RATE;
+      let sample = (R() * 2 - 1) * Math.exp(-s * 85) * grit;
+      for (const [f, level, decay] of modes) sample += Math.sin(2 * Math.PI * f * s) * level * Math.exp(-s * decay);
+      data[i] = sample * Math.min(1, s * 480) * Math.min(1, (length - s) * 160);
+    }
+    return buffer;
   };
-  const breath = (at, from, to, lasts, level, grows) => {
+  const click = clockBuffer(0.16, [[353, 0.19, 29], [781, 0.18, 45], [2077, 0.21, 58], [3139, 0.12, 70]], 0.43);
+  const latch = clockBuffer(0.48, [[57, 0.48, 10], [109, 0.29, 17], [421, 0.24, 26], [1667, 0.24, 46]], 0.58);
+  const reversedClick = ctx.createBuffer(1, click.length, RATE);
+  reversedClick.getChannelData(0).set(click.getChannelData(0).slice().reverse());
+  let clickIn = 0, swellIn = 0, timeLocked = false, paused = false;
+  function trackClock(source) {
+    clockSources.add(source);
+    source.onended = () => clockSources.delete(source);
+  }
+  function clockHit(buffer, at, rate, gain) {
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.playbackRate.value = rate;
+    chain(source, G(gain), timeBus);
+    trackClock(source);
+    source.start(at);
+  }
+  function clockAir(at, from, to, lasts, level, reversed = false) {
     const band = F('bandpass', from, 1.1), e = G(0);
     env(band.frequency, at, [[0, from], [lasts, to]], true);
-    env(e.gain, at, grows ? [[0, 0.0001], [lasts * 0.93, level], [lasts, 0.0001]] : [[0, 0.0001], [0.02, level], [lasts, 0.0001]], true);
-    chain(noise('white', at, at + lasts + 0.05), band, e, timeBus);
-    if (!grows) return;
-    const deep = F('lowpass', 140, 0.7), d = G(0);
-    env(d.gain, at, [[0, 0.0001], [lasts * 0.95, level * 2.6], [lasts, 0.0001]], true);
-    chain(noise('brown', at, at + lasts + 0.05), deep, d, shaper(2), timeBus);
-  };
-  function timeFeed(time, dt) {
-    const at = t();
-    for (const what of time.heard()) {
-      if (what === 'stop') {
-        breath(at, 3200, 140, 0.28, 0.5, false); thud(at + 0.05, 1.5, 1.7, timeBus); thud(at + 0.05, 1.1, 0.5, timeBus);
-        ears.frequency.cancelScheduledValues(at); ears.frequency.setTargetAtTime(380, at, 0.05);
-        hush.gain.cancelScheduledValues(at); hush.gain.setTargetAtTime(0.3, at, 0.05);
-        tockIn = 1;
-      } else if (what === 'back') swellIn = 0;
-      else if (what === 'go') {
-        breath(at, 160, 3600, 0.32, 0.45, true); thud(at + 0.31, 1, 0.8, timeBus);
-        ears.frequency.cancelScheduledValues(at); ears.frequency.setTargetAtTime(20000, at + 0.22, 0.12);
-        hush.gain.cancelScheduledValues(at); hush.gain.setTargetAtTime(1, at + 0.22, 0.1);
+    env(e.gain, at, [[0, 0.0001], [reversed ? lasts * 0.94 : 0.02, level], [lasts, 0.0001]], true);
+    const source = noise('pink', at, at + lasts + 0.02);
+    chain(source, band, e, timeBus);
+    trackClock(source);
+  }
+  function clockMix(at, wait = 0) {
+    ears.frequency.cancelScheduledValues(at);
+    ears.frequency.setTargetAtTime(timeLocked ? 380 : 20000, at + wait, timeLocked ? 0.07 : 0.10);
+    hush.gain.cancelScheduledValues(at);
+    hush.gain.setTargetAtTime(paused ? 0.16 : timeLocked ? 0.30 : 1, at + wait, timeLocked ? 0.06 : 0.10);
+  }
+  function clockCue(what, at) {
+    if (what !== 'stop' && what !== 'back' && what !== 'still' && what !== 'go' && what !== 'reset') return;
+    for (const source of clockSources) source.stop(at);
+    clockSources.clear();
+    if (what === 'stop') {
+      timeLocked = true;
+      clockAir(at, 2650, 240, STOP_TRANSITION * 0.94, 0.82);
+      for (const [offset, pitch] of [[0.015, 1.62], [0.066, 1.37], [0.14, 1.07], [0.25, 0.77]]) clockHit(click, at + offset, pitch, 0.78);
+      clockHit(latch, at + STOP_TRANSITION * 0.86, 0.92, 1.30);
+      clockMix(at, STOP_TRANSITION * 0.64);
+    } else if (what === 'back') {
+      clickIn = swellIn = 0;
+      clockHit(reversedClick, at, 0.75, 1.12);
+    } else if (what === 'still') {
+      clockHit(latch, at, 1.36, 0.68);
+    } else {
+      timeLocked = false;
+      clockMix(at, what === 'go' ? 0.11 : 0);
+      if (what === 'go') {
+        clockHit(latch, at, 1.34, 1.05);
+        clockAir(at, 230, 2480, 0.43, 0.72, true);
+        for (const [offset, pitch] of [[0.14, 0.76], [0.24, 1.1], [0.31, 1.42], [0.36, 1.71]]) clockHit(click, at + offset, pitch, 0.58);
       }
     }
-    if (time.phase === 'idle') return;
+  }
+  function timeFeed(time, dt) {
+    const at = t();
+    for (const what of time.heard()) clockCue(what, at);
+    if (time.phase === 'idle') {
+      if (timeLocked) clockCue('reset', at);
+      return;
+    }
     hushed(4);
-    const back = time.back;
-    if ((tockIn -= dt) <= 0) { tock(at, tockAlt, back > 0 ? 0.3 : 0.42); tockAlt = !tockAlt; tockIn = back > 0 ? Math.max(0.085, 0.34 / back) : 1; }
-    if (back > 0 && (swellIn -= dt) <= 0) { const lasts = Math.max(0.36, 0.95 / (0.6 + 0.4 * back)); breath(at, 240 + 300 * R(), 900 + 1400 * R(), lasts, 0.34, true); swellIn = lasts * 0.84; }
+    if (time.phase !== 'back') return;
+    const speed = Math.max(0.4, time.back);
+    if ((clickIn -= dt) <= 0) {
+      clockHit(reversedClick, at, 0.88 + 0.24 * speed + R() * 0.16, 0.72);
+      clickIn = Math.max(0.085, 0.35 / (0.6 + 0.76 * speed));
+    }
+    if ((swellIn -= dt) <= 0) {
+      const length = Math.max(0.30, 0.74 / (0.78 + 0.39 * speed));
+      clockAir(at, 360, 1080 + speed * 410, length, 0.63, true);
+      swellIn = length * 0.86;
+    }
   }
 
   const hushed = (seconds, back = 16) => { if (seconds >= quietFor) backIn = quietFor > 0 ? Math.max(backIn, back) : back; quietFor = Math.max(quietFor, seconds); };
@@ -1443,7 +1563,7 @@ export function createSound({ offline = 0 } = {}) {
     /** How loud all of it is, of how loud it was made (0 to 1): the player's own setting. */
     get master() { return master; }, set master(v) { master = Math.min(1, Math.max(0, Number(v) || 0)); level(); },
     /** The world's own sound turned well down (a pause, with a menu over it) and up again. */
-    dull(v) { const at = t(); hush.gain.cancelScheduledValues(at); hush.gain.setTargetAtTime(v ? 0.16 : 1, at, 0.09); },
+    dull(v) { const at = t(); paused = v; hush.gain.cancelScheduledValues(at); hush.gain.setTargetAtTime(v ? 0.16 : timeLocked ? 0.30 : 1, at, 0.09); },
     cue, stepsAt,
     /** Whether a recording is there to be played. */
     has: (name) => Boolean(buffers[name]),
@@ -1459,7 +1579,10 @@ export function createSound({ offline = 0 } = {}) {
       if (cast?.pour === 'frost') hushed(3, 5);
       if (cast) {
         // a different spell taken up: a small swish, and no more
-        if (keyWas && cast.key !== keyWas) seal(['fire', 'frost', 'wind', 'growth', 'explosion', 'singularity', 'tornado', 'time'].indexOf(cast.key) % 6, t(), 0.3, true);
+        if (keyWas && cast.key !== keyWas) {
+          const note = SPELL_NOTES.indexOf(cast.key);
+          seal(note < 0 ? 2 : note % NOTES.length, t(), 0.3, true);
+        }
         keyWas = cast.key;
         if (cast.key === 'fire' && cast.holding) flameFeed(cast.charge); else if (flame) { flame.end(0.12); flame = null; }
         if (cast.pour === 'wind') { hushed(3, 5); drawnFeed(0.45); } else stopWind();
