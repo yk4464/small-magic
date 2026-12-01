@@ -209,7 +209,8 @@ export function createPurple({ air, world, ruin, fx, scene, giant, ward, heard }
     scars.ground(line[0], line[1], width * 0.87, cast);
     contact.copy(a).lerp(b, 0.5).setY(y + 0.08);
     world.mark?.(contact.x, contact.z, width * 0.68, 0, 0.59);
-    ruin?.heave?.(contact.x, contact.z, width * 0.68, { sods: 1, clods: 2, power: 0.6 });
+    // 不再抛出整块草皮（sod）：一米见方的绿色方块躺在湮灭沟里像积木，改抛小土块。
+    ruin?.heave?.(contact.x, contact.z, width * 0.68, { sods: 0, clods: 2, power: 0.55 });
     dust(contact, 2, 3.1);
   }
 
