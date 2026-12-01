@@ -35,7 +35,7 @@ export const SPELLS = [
   { key: 'ward', name: '防御', colour: '#a1efff', pour: false, sides: 6, sandbox: true },
   { key: 'purple', name: '茈', colour: '#cd95ff', pour: false, sides: 8, sandbox: true },
   { key: 'shrine', name: '伏魔御厨子', colour: '#fa5a53', pour: false, sides: 8, sandbox: true },
-].map((spell, i) => ({ ...spell, shortcut: KEYS[i], art: i < 11 ? i + 1 : null }));
+].map((spell, i) => ({ ...spell, shortcut: KEYS[i], art: i < 14 ? i + 1 : null }));
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const WIND_HOLD = 0.2, WIND_STEP = 0.3;
 

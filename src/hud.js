@@ -1,5 +1,5 @@
 // What is drawn over the picture while they play: the spells, as a row of medallions at the top left.
-// Each is a painted medallion (public/ui/1.webp to 9.webp, made with an image model in the style of the cover).
+// Each is a painted medallion (public/ui/1.webp to 14.webp, made with an image model in the style of the cover).
 // The one in hand is larger and lit, its rim fills as the spell is gathered, and its name is written under the row.
 // Under each picture is a plain medallion drawn here, a dark disc with a gold rim and the spell's emblem in line
 // work: it is what is seen if a picture is missing.
