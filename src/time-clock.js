@@ -1,416 +1,429 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { STOP_TRANSITION } from './time-visual.js';
+import { CLOCK_REST, CLOCK_RELEASE, TIME_BEAT } from './time-visual.js';
 
 const TURN = Math.PI * 2;
-const MODULE = 0.145;
-const RELEASE = 0.88;
 const { clamp, smoothstep } = THREE.MathUtils;
-const P = (r, a) => [r * Math.cos(a), r * Math.sin(a)];
-const roman = ['XII', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI'];
-const gears = [{ x: 0, y: 0, n: 48, r: 48 * MODULE, ratio: 1, phase: 0 }];
-
-function meshWith(parent, n, angle) {
-  const r = n * MODULE, d = parent.r + r;
-  // 接触处两轮相差半齿，转速按齿数反比传递。
-  const phase = angle + Math.PI - ((0.5 - (angle - parent.phase) * parent.n / TURN) * TURN) / n;
-  const [x, y] = P(d, angle);
-  const gear = { x: parent.x + x, y: parent.y + y, n, r, ratio: -parent.ratio * parent.n / n, phase: phase % (TURN / n) };
-  gears.push(gear);
-  return gear;
-}
-
-meshWith(gears[0], 26, 2.56);
-const right = meshWith(gears[0], 30, -0.27);
-meshWith(right, 14, 0.94);
-meshWith(gears[0], 18, -2.19);
-
-const palette = {
-  gold: new THREE.Color(0xdca54f),
-  bronze: new THREE.Color(0x8e532e),
-  dark: new THREE.Color(0x57382a),
-  ivory: new THREE.Color(0xffdc91),
-  ink: new THREE.Color(0x311b17),
+const polar = (r, a) => [r * Math.sin(a), r * Math.cos(a)];
+const local = (a, r, x, y = 0) => [
+  (r + y) * Math.sin(a) + x * Math.cos(a),
+  (r + y) * Math.cos(a) - x * Math.sin(a),
+];
+const ROLES = { dial: 1, minute: 2, hour: 3, wheel: 4, pinion: 5 };
+const INK = [
+  [0.049, 0.023, 0.020], // 深棕衬线
+  [0.43, 0.19, 0.052],  // 铜金
+  [1.20, 0.55, 0.16],   // 金箔
+  [2.26, 1.36, 0.52],   // 亮边
+  [2.48, 1.81, 0.91],   // 刻度与数字
+];
+const ROMANS = ['XII', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI'];
+const GLYPHS = {
+  I: { width: 0.33, forms: [[[-0.16, -0.47], [0.16, -0.47], [0.16, -0.42], [0.073, -0.37],
+    [0.067, 0.38], [0.16, 0.42], [0.16, 0.47], [-0.16, 0.47], [-0.16, 0.42], [-0.072, 0.38],
+    [-0.077, -0.37], [-0.16, -0.42]]] },
+  V: { width: 0.61, forms: [[[-0.30, 0.47], [-0.014, 0.47], [-0.014, 0.42], [-0.083, 0.38],
+    [0.074, -0.23], [0.218, 0.375], [0.15, 0.42], [0.15, 0.47], [0.33, 0.47], [0.33, 0.42],
+    [0.275, 0.375], [0.041, -0.49], [-0.014, -0.49], [-0.237, 0.38], [-0.30, 0.42]]] },
+  X: { width: 0.62, forms: [[[-0.31, 0.47], [-0.016, 0.47], [-0.016, 0.42], [-0.083, 0.385],
+    [0.226, -0.385], [0.30, -0.42], [0.30, -0.47], [0.008, -0.47], [0.008, -0.42],
+    [0.073, -0.385], [-0.237, 0.385], [-0.31, 0.42]],
+  [[-0.31, -0.47], [-0.098, -0.47], [-0.098, -0.42], [-0.18, -0.386], [0.218, 0.382],
+    [0.30, 0.42], [0.30, 0.47], [0.084, 0.47], [0.084, 0.42], [0.154, 0.382],
+    [-0.251, -0.386], [-0.31, -0.42]]] },
 };
 
-function outline(path, points) {
-  path.moveTo(...points[0]);
-  for (let i = 1; i < points.length; i++) path.lineTo(...points[i]);
-  path.closePath();
-  return path;
-}
+const curve = (start, a, b, end, n = 18) => {
+  const path = new THREE.CubicBezierCurve(...[start, a, b, end].map(([x, y]) => new THREE.Vector2(x, y)));
+  return path.getPoints(n).map((p) => [p.x, p.y]);
+};
+const mirror = (points) => points.concat(points.slice(1, -1).reverse().map(([x, y]) => [-x, y]));
+const circle = (r, n = 192) => Array.from({ length: n }, (_, i) => polar(r, TURN * i / n));
 
-function circle(r, n = 96) {
-  return Array.from({ length: n }, (_, i) => P(r, i * TURN / n));
-}
-
-function buildClock() {
-  const pieces = [], vertices = [], colours = [], bindings = [], glints = [];
-  const fixed = { x: 0, y: 0, phase: 0, ratio: 0 };
-
-  function solid(border, holes, depth, bevel, z, metal, gear = fixed, glint = 0) {
-    const shape = outline(new THREE.Shape(), border);
-    for (const hole of holes) shape.holes.push(outline(new THREE.Path(), hole));
-    const piece = new THREE.ExtrudeGeometry(shape, { depth, bevelSize: bevel, bevelThickness: bevel, bevelEnabled: true, bevelSegments: 1, steps: 1 });
-    piece.translate(0, 0, z - depth * 0.5);
-    piece.deleteAttribute('uv');
-    const count = piece.attributes.position.count;
-    const rgb = new Float32Array(count * 3), motion = new Float32Array(count * 4), glow = new Float32Array(count);
-    const tint = palette[metal];
-    for (let i = 0; i < count; i++) {
-      rgb.set([tint.r, tint.g, tint.b], i * 3);
-      motion.set([gear.x, gear.y, gear.phase, gear.ratio], i * 4);
-      glow[i] = glint;
-    }
-    piece.setAttribute('color', new THREE.BufferAttribute(rgb, 3));
-    piece.setAttribute('motion', new THREE.BufferAttribute(motion, 4));
-    piece.setAttribute('glint', new THREE.BufferAttribute(glow, 1));
-    pieces.push(piece);
-  }
-
-  function stroke(a, b, width, z, metal, gear = fixed, glint = 0.5) {
-    const dx = b[0] - a[0], dy = b[1] - a[1], scale = width / (2 * Math.hypot(dx, dy));
-    const x = dy * scale, y = -dx * scale, tint = palette[metal];
-    for (const [p, side] of [[a, -1], [a, 1], [b, 1], [a, -1], [b, 1], [b, -1]]) {
-      vertices.push(p[0] + x * side, p[1] + y * side, z);
-      colours.push(tint.r, tint.g, tint.b);
-      bindings.push(gear.x, gear.y, gear.phase, gear.ratio);
-      glints.push(glint);
-    }
-  }
-
-  function arc(r, a, b, width, z, metal, gear, glint) {
-    const steps = Math.ceil(Math.abs(b - a) * 24);
-    let from = P(r, a);
-    for (let i = 1; i <= steps; i++) {
-      const to = P(r, a + (b - a) * i / steps);
-      stroke(from, to, width, z, metal, gear, glint);
-      from = to;
-    }
-  }
-
-  function engrave(gear, a, r, glyph, size, z) {
-    const [x, y] = P(r, a);
-    const point = ([u, v]) => [x + size * (Math.sin(a) * u + Math.cos(a) * v), y + size * (-Math.cos(a) * u + Math.sin(a) * v)];
-    for (let i = 1; i < glyph.length; i++) stroke(point(glyph[i - 1]), point(glyph[i]), 0.035, z, 'ivory', gear, 0.85);
-  }
-
-  const tooth = [[-0.5, -0.22], [-0.32, -0.22], [-0.24, 0], [-0.14, 0.20], [0.14, 0.20], [0.24, 0], [0.32, -0.22]];
-  const runes = [
-    [[-0.4, -0.5], [0.22, 0.45], [0.37, 0.14], [-0.35, 0.14]],
-    [[-0.35, 0.5], [-0.35, -0.45], [0.40, 0.05], [-0.35, 0.25]],
-    [[0, -0.53], [-0.39, -0.1], [0, 0.5], [0.39, -0.1], [0, -0.53], [0, 0.5]],
-    [[-0.38, 0.47], [0.34, 0.47], [-0.27, -0.05], [0.29, -0.46]],
-  ];
-
-  for (const [i, gear] of gears.entries()) {
-    const { r, n } = gear, size = r / gears[0].r, spokes = i === 0 ? 8 : i === 3 ? 4 : 6;
-    const border = Array.from({ length: n }, (_, k) => tooth.map(([a, b]) => P(r + b, (k + a) * TURN / n))).flat();
-    const holes = [];
-    const span = TURN / spokes;
-    for (let j = 0; j < spokes; j++) {
-      const a = j * span;
-      const side = [P(r * 0.26, a + 0.23 * span), P(r * 0.46, a + 0.20 * span), P(r * 0.73, a + 0.13 * span)];
-      for (let k = 0; k <= 10; k++) side.push(P(r * 0.79, a + span * (0.16 + k * 0.067)));
-      side.push(P(r * 0.73, a + 0.86 * span), P(r * 0.48, a + 0.76 * span), P(r * 0.26, a + 0.71 * span), P(r * 0.22, a + 0.55 * span), P(r * 0.22, a + 0.35 * span));
-      holes.push(side);
-    }
-    holes.push(circle(r * 0.105, 32));
-    const metal = i % 2 ? 'bronze' : 'gold';
-    solid(border, holes, 0.30 + 0.20 * size, 0.045, 0, metal, gear);
-    solid(circle(r * 0.207, 40), [circle(r * 0.114, 32)], 0.24, 0.042, 0.27, 'dark', gear);
-    solid(circle(r * 0.147, 40), [circle(r * 0.114, 32)], 0.13, 0.028, 0.48, 'gold', gear);
-    const face = 0.215 + 0.10 * size;
-    arc(r * 0.824, 0, TURN, 0.038, face, 'ink', gear, 0);
-    arc(r * 0.931, 0, TURN, 0.047, face, 'ivory', gear, 0.75);
-    for (let k = 0; k < n; k++) {
-      const a = k * TURN / n;
-      stroke(P(r * 0.946, a), P(r - (k % 4 ? 0.13 : 0.06), a), k % 4 ? 0.028 : 0.055, face, 'ink', gear, 0);
-    }
-    for (let j = 0; j < spokes; j++) {
-      const a = j * span;
-      stroke(P(r * 0.27, a), P(r * 0.75, a + span * 0.03), 0.034, face, 'ivory', gear);
-      for (const ring of [0.27, 0.74]) {
-        const [x, y] = P(r * ring, a + span * 0.016);
-        const bolt = (radius) => circle(radius, 6).map(([u, v]) => [x + u, y + v]);
-        solid(bolt(0.12 + 0.045 * size), [], 0.08, 0.025, face + 0.025, 'dark', gear);
-        stroke([x - 0.075, y], [x + 0.075, y], 0.03, face + 0.093, 'ivory', gear);
-      }
-      if (i) engrave(gear, a + span * 0.5, r * 0.88, runes[(i + j) % runes.length], 0.33 + size * 0.18, face);
-    }
-  }
-
-  const r = gears[0].r;
-  solid(circle(r * 0.867), [circle(r * 0.706)], 0.15, 0.035, 0.41, 'dark');
-  arc(r * 0.717, 0, TURN, 0.040, 0.53, 'gold');
-  arc(r * 0.858, 0, TURN, 0.035, 0.53, 'ivory');
-  for (let i = 0; i < 60; i++) {
-    const a = Math.PI / 2 - i * TURN / 60;
-    const major = i % 5 === 0;
-    stroke(P(r * (major ? 0.816 : 0.834), a), P(r * 0.85, a), major ? 0.054 : 0.03, 0.53, 'gold');
-    if (!major) continue;
-    const [x, y] = P(r * 0.766, a), name = roman[i / 5];
-    for (const [j, letter] of Array.from(name).entries()) {
-      const u = x + (j - (name.length - 1) / 2) * 0.215;
-      const top = y + 0.20, bottom = y - 0.20, w = 0.087;
-      const mark = (a, b) => stroke(a, b, 0.055, 0.53, 'ivory', fixed, 1);
-      if (letter === 'I') {
-        mark([u, bottom], [u, top]);
-        mark([u - 0.05, top], [u + 0.05, top]);
-        mark([u - 0.05, bottom], [u + 0.05, bottom]);
-      } else {
-        mark([u - w, top], [letter === 'V' ? u : u + w, bottom]);
-        mark([u + w, top], [letter === 'V' ? u : u - w, bottom]);
+function buildDial() {
+  const parts = [];
+  function sheet(z, stage, role = 0, pivot = [0, 0]) {
+    const xyz = [], ink = [], binding = [], reveal = [];
+    function triangle(a, b, c, tone, opacity, order, rise) {
+      for (const [x, y] of [a, b, c]) {
+        xyz.push(x, y, z + rise);
+        ink.push(...INK[tone], opacity);
+        binding.push(...pivot, role, stage);
+        reveal.push(order);
       }
     }
+    function line(points, width, tone, opacity = 1, closed = false, order = -1, rise = 0) {
+      const n = points.length;
+      const pair = points.map(([x, y], i) => {
+        const a = points[i === 0 && !closed ? i : (i + n - 1) % n];
+        const b = points[i === n - 1 && !closed ? i : (i + 1) % n];
+        const f = width / (2 * Math.hypot(b[0] - a[0], b[1] - a[1]));
+        const u = (b[1] - a[1]) * f, v = (a[0] - b[0]) * f;
+        return [[x + u, y + v], [x - u, y - v]];
+      });
+      for (let i = 0; i < (closed ? n : n - 1); i++) {
+        const [a, b] = pair[i], [c, d] = pair[(i + 1) % n];
+        triangle(a, b, d, tone, opacity, order, rise);
+        triangle(a, d, c, tone, opacity, order, rise);
+      }
+    }
+    function fill(points, tone, opacity = 1, holes = [], order = -1, rise = 0) {
+      const vec = (path) => path.map(([x, y]) => new THREE.Vector2(x, y));
+      const all = points.concat(...holes);
+      for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(vec(points), holes.map(vec))) {
+        triangle(all[a], all[b], all[c], tone, opacity, order, rise);
+      }
+    }
+    function ring(r, width, tone, opacity = 1, rise = 0) {
+      line(circle(r), width, tone, opacity, true, -1, rise);
+    }
+    function arc(r, a, b, width, tone, opacity = 1) {
+      line(Array.from({ length: 19 }, (_, i) => polar(r, a + (b - a) * i / 18)), width, tone, opacity);
+    }
+    parts.push(() => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(xyz, 3));
+      g.setAttribute('aInk', new THREE.Float32BufferAttribute(ink, 4));
+      g.setAttribute('aPivot', new THREE.Float32BufferAttribute(binding, 4));
+      g.setAttribute('aOrder', new THREE.Float32BufferAttribute(reveal, 1));
+      return g;
+    });
+    return { line, fill, ring, arc };
   }
 
-  arc(1.83, 0, TURN, 0.048, 0.60, 'gold', fixed, 1);
-  for (let j = 0; j < 12; j++) {
-    const a = j * TURN / 12;
-    const [x, y] = P(1.83, a);
-    stroke(P(1.4, a), P(1.77, a), 0.045, 0.60, 'gold');
-    engrave(fixed, a, 2.10, runes[j % runes.length], 0.29, 0.60);
-    stroke([x - 0.06, y], [x + 0.06, y], 0.047, 0.60, 'ivory', fixed, 1);
+  const rear = sheet(-1.8, 0);
+  rear.ring(9.53, 0.038, 2, 0.71);
+  rear.ring(10.13, 0.041, 2, 0.73);
+  const crown = sheet(-0.43, 0);
+  crown.ring(9.17, 0.16, 1, 0.96);
+  crown.ring(9.24, 0.052, 3, 1, 0.025);
+  crown.ring(9.09, 0.040, 3, 0.91, 0.025);
+  crown.ring(8.94, 0.032, 2, 0.88);
+
+  const dial = sheet(0, 1, ROLES.dial);
+  dial.ring(7.70, 1.31, 0, 0.78);
+  for (const r of [7.00, 8.39]) {
+    dial.ring(r, 0.125, 1, 0.96, 0.035);
+    dial.ring(r + 0.053, 0.036, 3, 0.99, 0.045);
+    dial.ring(r - 0.059, 0.023, 2, 0.89, 0.046);
+  }
+  dial.ring(8.67, 0.025, 2, 0.80);
+  for (let i = 0; i < 120; i++) {
+    const a = i * TURN / 120, major = i % 10 === 0;
+    dial.line([polar(8.44, a), polar(major ? 8.67 : i % 2 === 0 ? 8.60 : 8.54, a)],
+      major ? 0.074 : 0.031, major ? 4 : 2, 0.95);
   }
 
-  function hand(length, width, phase, ratio, z) {
-    const gear = { ...fixed, phase, ratio };
-    solid([[-0.28, -0.94], [0.28, -0.94], [width, 0.28], [width * 0.58, length * 0.59], [width * 1.37, length * 0.73], [0, length], [-width * 1.37, length * 0.73], [-width * 0.58, length * 0.59], [-width, 0.28]], [], 0.18, 0.054, z, 'gold', gear, 0.12);
-    stroke([0, 0.29], [0, length * 0.89], 0.07, z + 0.15, 'ivory', gear, 0.95);
+  const numerals = sheet(0.075, 2, ROLES.dial);
+  const pier = mirror(curve([0, -0.34], [0.055, -0.2], [0.32, -0.08], [0.33, 0.04])
+    .concat(curve([0.33, 0.04], [0.17, 0.03], [0.086, 0.15], [0, 0.42]).slice(1)));
+  const lancet = mirror(curve([0, -0.59], [0.10, -0.16], [0.57, -0.25], [0.36, 0.06])
+    .concat(curve([0.36, 0.06], [0.24, 0.33], [0.06, 0.29], [0, 0.66]).slice(1)));
+  const crest = mirror(curve([0, -0.78], [0.19, -0.32], [0.68, -0.37], [0.46, 0.08])
+    .concat(curve([0.46, 0.08], [0.18, 0.29], [0.12, 0.35], [0, 0.89]).slice(1)));
+  for (let i = 0; i < 12; i++) {
+    const a = i * TURN / 12, between = a + TURN / 24;
+    const ornament = (path, r, angle = a) => path.map(([x, y]) => local(angle, r, x, y));
+    if (i % 3 === 0) {
+      crown.line(ornament(crest, 9.63), 0.057, 3, 0.95, true);
+      crown.line(ornament([[0, -0.52], [0, 0.61]], 9.63), 0.036, 2, 0.91);
+    } else crown.line(ornament(lancet, 9.57), 0.051, 2, 0.93, true);
+    crown.fill(ornament(pier, 9.57), 2, 0.82);
+    crown.line(ornament([[0, -0.36], [0, 0.43]], 9.57, between), 0.048, 2, 0.79);
+    crown.fill(ornament(pier.map(([x, y]) => [x * 0.56, y * 0.48]), 10.19, between), 3);
+    rear.arc(9.86, a + 0.06, between + 0.09, 0.034, 2, 0.76);
+    dial.fill(ornament(pier.map(([x, y]) => [x * 0.59, y * 0.51]), 7.71, between), 2, 0.94, [], -1, 0.06);
+
+    const name = ROMANS[i], tracking = 0.10;
+    let x = -([...name].reduce((w, letter) => w + GLYPHS[letter].width, 0) + (name.length - 1) * tracking) * 0.5;
+    const [cx, cy] = polar(7.71, a);
+    for (const letter of name) {
+      const { width, forms } = GLYPHS[letter];
+      for (const form of forms) {
+        const points = form.map(([u, v]) => [cx + x + width * 0.5 + u, cy + v]);
+        numerals.line(points, 0.065, 0, 0.92, true, i / 12);
+        numerals.fill(points, 4, 1, [], i / 12, 0.012);
+      }
+      x += width + tracking;
+    }
   }
 
-  hand(3.65, 0.29, 1.17, 1.4 / 12, 0.68);
-  hand(5.04, 0.22, -0.08, 1.4, 0.94);
-  solid(circle(0.46, 12), [], 0.25, 0.09, 0.96, 'bronze');
-  solid(circle(0.23, 8), [], 0.11, 0.04, 1.23, 'gold', fixed, 0.8);
+  const rose = sheet(-0.64, 3);
+  rose.ring(6.69, 0.050, 2, 0.84);
+  rose.ring(6.52, 0.024, 3, 0.76);
+  rose.ring(2.93, 0.041, 2, 0.84);
+  rose.ring(2.79, 0.021, 2, 0.62);
+  const petal = mirror(curve([0, -1.93], [0.33, -0.79], [1.73, -0.16], [0, 1.96], 30));
+  const leaf = mirror(curve([0, -0.70], [0.18, -0.11], [0.64, 0.17], [0, 0.80]));
+  const curl = curve([0, -0.16], [0.49, -0.07], [0.88, 0.29], [0.65, 0.57])
+    .concat(curve([0.65, 0.57], [0.47, 0.76], [0.22, 0.49], [0.46, 0.34]).slice(1));
+  for (let i = 0; i < 12; i++) {
+    const a = i * TURN / 12, mid = a + TURN / 24;
+    rose.line(petal.map(([x, y]) => local(a, 4.68, x, y)), 0.09, 1, 0.89, true);
+    rose.line(petal.map(([x, y]) => local(a, 4.68, x, y)), 0.036, 3, 0.88, true, -1, 0.008);
+    rose.line(leaf.map(([x, y]) => local(a, 5.22, x, y)), 0.040, 2, 0.86, true);
+    rose.line([polar(3.16, mid), polar(5.94, mid)], 0.034, 2, 0.72);
+    for (const side of [-1, 1]) {
+      rose.line(curl.map(([x, y]) => local(mid, 4.92, x * side * 0.70, y)), 0.039, 2, 0.89);
+    }
+    rose.fill(pier.map(([x, y]) => local(mid, 6.26, 0.59 * x, 0.52 * y)), 3, 0.9);
+    rose.arc(3.19, a + 0.055, a + TURN / 12 - 0.055, 0.034, 2, 0.85);
+    if (i % 3 === 0) rose.line([polar(6.68, a), polar(7.05, a)], 0.081, 3, 0.95);
+  }
 
-  const etching = new THREE.BufferGeometry();
-  const normals = new Float32Array(vertices.length);
-  for (let i = 2; i < normals.length; i += 3) normals[i] = 1;
-  etching.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-  etching.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  etching.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3));
-  etching.setAttribute('motion', new THREE.Float32BufferAttribute(bindings, 4));
-  etching.setAttribute('glint', new THREE.Float32BufferAttribute(glints, 1));
-  pieces.push(etching);
-  const geometry = mergeGeometries(pieces);
-  for (const piece of pieces) piece.dispose();
-  return geometry;
+  const frame = sheet(-0.15, 3);
+  frame.ring(2.53, 0.043, 1, 0.96);
+  frame.ring(2.46, 0.024, 3, 0.89);
+  for (let i = 0; i < 8; i++) {
+    const a = i * TURN / 8;
+    frame.fill(pier.map(([x, y]) => local(a, 2.48, x * 0.44, y * 0.66)), 2, 0.90);
+  }
+
+  // 同模数的一对轮。在接触点让大轮齿尖对准小轮齿谷。
+  const pinions = [[18, ROLES.wheel, [-0.72, -1.28]], [12, ROLES.pinion, [0.72, -1.28]]];
+  for (const [n, role, pivot] of pinions) {
+    const r = n * 0.048, wheel = sheet(0.07, 4, role, pivot), edge = [];
+    for (let i = 0; i < n; i++) {
+      for (const [x, y] of [[-0.50, -0.067], [-0.34, -0.067], [-0.21, 0.047], [0.21, 0.047], [0.34, -0.067]]) {
+        const a = (i + x) * TURN / n;
+        edge.push([(r + y) * Math.cos(a), (r + y) * Math.sin(a)]);
+      }
+    }
+    const holes = [circle(r * 0.135, 24)];
+    for (let i = 0; i < n / 3; i++) {
+      const a = (i + 0.5) * TURN / (n / 3);
+      holes.push(leaf.map(([x, y]) => local(a, r * 0.49, x * r * 0.52, y * r * 0.29)));
+    }
+    wheel.fill(edge, 1, 1, holes);
+    wheel.line(edge, 0.019, 2, 1, true, -1, 0.014);
+    wheel.ring(r * 0.755, 0.021, 3, 0.95, 0.022);
+    wheel.ring(r * 0.176, 0.026, 3, 0.95, 0.022);
+    for (const cut of holes) wheel.line(cut, 0.015, 2, 0.88, true, -1, 0.019);
+  }
+
+  for (const [role, height, width, z] of [[ROLES.hour, 4.58, 0.46, 0.22], [ROLES.minute, 6.46, 0.34, 0.37]]) {
+    const hand = sheet(z, 4, role);
+    const blade = mirror([[0, -1.11], [0.24, -0.71], [0.15, -0.41], [0.15, 0.23], [width * 0.54, height * 0.49],
+      [width * 0.92, height * 0.56], [width, height * 0.66], [width * 0.63, height * 0.70],
+      [width * 0.48, height * 0.85], [0, height]]);
+    const cut = leaf.map(([x, y]) => [x * width * 2.0, height * (0.645 + y * 0.118)]);
+    hand.fill(blade, 1, 1, [cut]);
+    hand.line(blade, 0.065, 3, 1, true, -1, 0.028);
+    hand.line(cut, 0.037, 3, 0.98, true, -1, 0.029);
+    hand.line([[0, 0.24], [0, height * 0.52]], 0.061, 4, 0.96, false, -1, 0.030);
+    hand.line([[0, height * 0.752], [0, height * 0.966]], 0.055, 4, 1, false, -1, 0.030);
+  }
+  const hub = sheet(0.52, 4);
+  hub.fill(circle(0.48, 40), 0);
+  hub.ring(0.47, 0.072, 3, 1, 0.022);
+  hub.ring(0.35, 0.037, 2, 1, 0.027);
+  hub.fill(pier.map(([x, y]) => [x * 0.80, y * 0.75]), 4, 1, [], -1, 0.036);
+
+  const geometries = parts.map((make) => make());
+  const merged = mergeGeometries(geometries);
+  for (const geometry of geometries) geometry.dispose();
+  return merged;
 }
 
-const colourSpace = /* glsl */ `
-  #include <tonemapping_fragment>
-  #include <colorspace_fragment>
+// 颜色按常规透明度混合，半浮点目标的负 alpha 标记钟纹在当前像素的覆盖。
+const CLOCK_BLEND = {
+  transparent: true, depthWrite: false, blending: THREE.CustomBlending, forceSinglePass: true,
+  blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+  blendEquationAlpha: THREE.ReverseSubtractEquation,
+  blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+};
+
+const FOIL = /* glsl */ `
+  vec3 foil(vec3 base, vec3 p, float cold) {
+    float grain = 0.5 + 0.5 * sin(123.0 * p.x + 96.0 * p.y + 2.5 * sin(51.0 * p.y - p.x * 22.0));
+    float leaf = 0.53 + 0.25 * sin(p.x * 6.3 + p.y * 3.2) + 0.19 * sin(p.y * 14.8 - p.x * 10.2);
+    vec3 gilt = base * (0.83 + 0.25 * leaf + 0.12 * grain);
+    float light = dot(gilt, vec3(0.22, 0.70, 0.08));
+    return mix(gilt, light * vec3(1.48, 1.37, 1.19) + gilt * 0.14, cold);
+  }
 `;
 
-export function createTimeClock({ scene, air }) {
+export function createTimeClock({ air, scene }) {
   const root = new THREE.Group();
   root.name = 'Time clock';
   root.visible = false;
+  root.scale.setScalar(3.65);
   scene.add(root);
 
-  const alpha = { value: 0 }, drive = { value: 0 }, rewind = { value: 0 }, flow = { value: 0 }, release = { value: 0 };
-  const shared = { uAlpha: alpha, uDrive: drive, uBack: rewind, uFlow: flow, uRelease: release };
-  // 每个顶点携带其零件的转轴和齿数比，整组金属只提交一次。
-  const metal = new THREE.Mesh(buildClock(), new THREE.ShaderMaterial({
-    uniforms: { ...shared, uSun: air.uniforms.uSun },
+  const uniforms = {
+    uAge: { value: 0 }, uRelease: { value: 0 }, uCold: { value: 0 }, uBack: { value: 0 },
+    uAngle: { value: new Float32Array(6) }, tRunes: air.uniforms.tRunes,
+  };
+  const plate = new THREE.Mesh(buildDial(), new THREE.ShaderMaterial({
+    ...CLOCK_BLEND, side: THREE.DoubleSide, uniforms,
     vertexShader: /* glsl */ `
-      attribute vec3 color;
-      attribute vec4 motion;
-      attribute float glint;
-      uniform float uDrive;
-      varying vec3 vNormal, vView, vColour, vLocal;
-      varying float vGlint;
+      attribute vec4 aInk, aPivot;
+      attribute float aOrder;
+      uniform float uAngle[6];
+      varying vec4 vInk;
+      varying vec3 vLocal, vMark;
+      varying float vStage, vOrder;
       void main() {
-        float a = motion.z + motion.w * uDrive, c = cos(a), s = sin(a);
-        mat2 spin = mat2(c, s, -s, c);
-        vec2 p = spin * position.xy + motion.xy;
-        vec4 eye = modelViewMatrix * vec4(p, position.z, 1.0);
-        vNormal = normalMatrix * vec3(spin * normal.xy, normal.z);
-        vView = -eye.xyz;
-        vLocal = vec3(p, position.z);
-        vColour = color;
-        vGlint = glint;
-        gl_Position = projectionMatrix * eye;
-      }
-    `,
+        float a = uAngle[int(aPivot.z)], c = cos(a), s = sin(a);
+        vec2 p = mat2(c,s,-s,c) * position.xy + aPivot.xy;
+        vInk = aInk; vLocal = vec3(p, position.z); vMark = position;
+        vStage = aPivot.w; vOrder = aOrder;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(vLocal, 1.0);
+      }`,
     fragmentShader: /* glsl */ `
-      uniform vec3 uSun;
-      uniform float uAlpha, uBack, uRelease;
-      varying vec3 vNormal, vView, vColour, vLocal;
-      varying float vGlint;
+      uniform float uAge, uCold, uRelease;
+      varying vec4 vInk;
+      varying vec3 vLocal, vMark;
+      varying float vStage, vOrder;
+      ${FOIL}
       void main() {
-        float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-        float grain = fract(sin(dot(floor(vLocal * 8.0), vec3(47.2, 123.5, 67.9))) * 15383.2);
-        float edge = uAlpha - uRelease * (abs(vLocal.x) * 0.037 + grain * 0.30);
-        if (edge <= 0.0 || (edge < 1.0 && noise > edge)) discard;
-        vec3 n = normalize(vNormal), v = normalize(vView);
-        vec3 key = normalize(mat3(viewMatrix) * uSun + vec3(-0.32, 0.38, 0.65));
-        vec3 strip = normalize(vec3(-0.45, 0.54, 0.72));
-        float keyLit = max(0.0, dot(n, key)), bevel = pow(max(0.0, dot(n, normalize(strip + v))), 18.0);
-        float rim = pow(max(0.0, 1.0 - dot(n, v)), 2.0);
-        float machined = 0.96 + 0.04 * sin(length(vLocal.xy) * 134.0 + grain) + 0.05 * grain;
-        vec3 glow = mix(vec3(1.0, 0.52, 0.16), vec3(1.0, 0.23, 0.045), uBack);
-        vec3 col = vColour * (0.39 + 0.62 * keyLit + 0.46 * rim) * machined;
-        col += vec3(1.0, 0.77, 0.45) * bevel * (0.22 + 0.64 * vColour);
-        col += glow * (vGlint * (0.27 + uBack * 0.31) + 0.25 * uRelease * grain);
-        gl_FragColor = vec4(col, 1.0);
-        ${colourSpace}
-      }
-    `,
+        float a = fract(atan(vMark.x, vMark.y + 1e-5) / 6.2831853 + 1.0);
+        float start = vStage < 0.5 ? 1.0 : vStage < 1.5 ? 3.0 : vStage < 2.5 ? 6.0 : vStage < 3.5 ? 7.0 : 10.0;
+        float span = vStage < 0.5 ? 7.0 : vStage < 1.5 ? 9.0 : vStage < 2.5 ? 8.0 : vStage < 3.5 ? 8.0 : 7.0;
+        float pen = (uAge - start) / span;
+        float at = vOrder >= 0.0 ? vOrder : a;
+        float written = vStage > 3.5 ? smoothstep(0.04, 0.88, pen) : smoothstep(-0.045, 0.065, pen - at);
+        float leading = vStage > 3.5 ? 0.0 : exp(-abs(pen - at) * 31.0) * step(0.0, pen) * step(pen, 1.0);
+        vec2 cell = floor(vLocal.xy * vec2(12.0, 19.0));
+        float chip = fract(52.9829189 * fract(dot(cell, vec2(0.06711056, 0.00583715))));
+        float gone = 0.03 + 0.28 * fract(a * 4.0 + 0.2 * vStage) + 0.30 * length(vLocal.xy) / 10.5 + chip * 0.25;
+        float fade = 1.0 - smoothstep(gone - 0.07, gone + 0.10, uRelease);
+        float ember = (1.0 - smoothstep(0.0, 0.12, abs(uRelease - gone))) * step(0.001, uRelease);
+        float alpha = vInk.w * written * fade;
+        if (alpha < 0.008) discard;
+        vec3 col = foil(vInk.rgb, vMark, uCold);
+        col += vec3(2.20, 1.19, 0.47) * (0.55 * leading + 0.75 * ember) * min(1.0, vInk.r);
+        gl_FragColor = vec4(col, alpha);
+      }`,
   }));
-  metal.frustumCulled = false;
-  root.add(metal);
+  plate.renderOrder = 5;
+  plate.frustumCulled = false;
+  root.add(plate);
 
-  const halo = new THREE.Mesh(new THREE.PlaneGeometry(48, 30), new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
-    uniforms: { ...shared, uGears: { value: gears.map(({ x, y, r }) => new THREE.Vector3(x, y, r)) } },
+  const light = new THREE.Mesh(new THREE.PlaneGeometry(22, 22), new THREE.ShaderMaterial({
+    ...CLOCK_BLEND, side: THREE.DoubleSide, uniforms,
     vertexShader: /* glsl */ `
       varying vec2 vP;
-      void main() { vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
-    `,
+      void main() { vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: /* glsl */ `
+      uniform sampler2D tRunes;
+      uniform float uAge, uRelease, uCold, uAngle[6];
       varying vec2 vP;
-      uniform vec3 uGears[${gears.length}];
-      uniform float uAlpha, uBack, uFlow, uRelease;
-      const float TAU = 6.2831853;
-      float line(float x, float width, float px) { return 1.0 - smoothstep(width, width + px, abs(x)); }
+      float rune(vec2 p, float id) {
+        vec2 uv = clamp(p, 0.0, 1.0);
+        return texture2D(tRunes, (vec2(mod(id, 8.0), 3.0 - floor(id / 8.0)) + uv) / vec2(8.0,4.0)).r
+          * step(0.0, min(p.x, p.y)) * step(max(p.x, p.y), 1.0);
+      }
       void main() {
-        if (uAlpha <= 0.0) discard;
-        float light = 0.0, haze = 0.0, px = max(0.014, length(fwidth(vP)));
-        for (int i = 0; i < ${gears.length}; i++) {
-          vec2 p = vP - uGears[i].xy;
-          float r = length(p), pitch = uGears[i].z, a = atan(p.y, p.x + 0.00001);
-          float scale = min(1.0, 0.4 + pitch * 0.08);
-          haze = max(haze, exp(-pow((r - pitch) * 1.0, 2.0)) * scale * (0.20 + 0.11 * uBack));
-          float segments = abs(fract(a / TAU * 8.0 + 0.5) - 0.5);
-          light += line(r - pitch - 0.53, 0.023, px) * smoothstep(0.08, 0.13, segments) * 0.33;
-          light += line(r - pitch - 0.77, 0.021, px) * step(segments, 0.22) * 0.27;
-          float ticks = abs(fract(a / TAU * 8.0 + 0.5) - 0.5) * pitch * TAU / 8.0;
-          light += line(ticks, 0.027, px) * smoothstep(pitch + 0.38, pitch + 0.46, r) * (1.0 - smoothstep(pitch + 1.13, pitch + 1.26, r)) * 0.6;
-          float sweep = fract(uFlow * 0.66 + float(i) * 0.19);
-          light += uBack * (1.0 - sweep) * line(r - (pitch + 0.75) * (1.0 - sweep), 0.04, px) * 1.1;
-        }
         float r = length(vP);
-        light += 0.52 * line(r - 2.33, 0.021, px);
-        light += 0.80 * uRelease * (1.0 - uRelease) * line(r - (3.0 + uRelease * 10.0), 0.09, px);
-        float intensity = min(0.85, light + haze) * uAlpha;
-        if (intensity < 0.003) discard;
-        vec3 gold = mix(vec3(0.95, 0.43, 0.12), vec3(1.0, 0.66, 0.24), min(1.0, light));
-        gl_FragColor = vec4(gold, intensity);
-        ${colourSpace}
-      }
-    `,
+        if (r > 10.9 || uAge < 1.0) discard;
+        float a = atan(vP.x, vP.y + 1e-5) / 6.2831853;
+        float sweep = smoothstep(-0.05, 0.08, (uAge - 1.0) / 7.0 - fract(a + 1.0));
+        float crown = 0.22 * exp(-pow((r - 8.2) * 0.55, 2.0)) * sweep;
+        float centre = 0.16 * exp(-r * r * 0.026) * smoothstep(3.0, 13.0, uAge);
+        float k = (a + uAngle[1] / 6.2831853) * 36.0;
+        float letters = rune(vec2((fract(k) - 0.5) * 2.9 + 0.5, (r - 3.28) / 0.37), mod(floor(k) * 5.0 + 31.0, 32.0));
+        letters *= smoothstep(-0.03, 0.04, (uAge - 8.0) / 7.0 - fract(a + 1.0));
+        float waveR = 1.5 + uRelease * 13.0;
+        float wave = exp(-pow((r - waveR) * 8.0, 2.0)) * sin(uRelease * 3.14159);
+        float body = (crown + centre + letters * 0.67) * (1.0 - smoothstep(0.0, 0.66, uRelease));
+        float alpha = min(1.0, body + wave * 0.55);
+        if (alpha < 0.007) discard;
+        vec3 gilt = mix(vec3(0.23, 0.10, 0.079), vec3(1.34, 0.76, 0.29), max(letters, wave));
+        gl_FragColor = vec4(mix(gilt, gilt * vec3(1.01, 1.32, 1.77), uCold), alpha);
+      }`,
   }));
-  halo.position.z = -0.42;
-  halo.renderOrder = 6;
-  root.add(halo);
+  light.position.z = -1.65;
+  light.renderOrder = 4;
+  root.add(light);
 
-  const motes = new THREE.BufferGeometry();
-  const seed = new Float32Array(360 * 3);
-  let random = 903;
-  for (let i = 0; i < seed.length; i++) {
-    random = (Math.imul(1664525, random) + 1013904223) >>> 0;
-    seed[i] = random / 0x100000000;
-  }
-  motes.setAttribute('position', new THREE.BufferAttribute(seed, 3));
-  const dust = new THREE.Points(motes, new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    uniforms: shared,
+  const sparks = new THREE.BufferGeometry();
+  let seed = 749;
+  const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  sparks.setAttribute('position', new THREE.Float32BufferAttribute(
+    Array.from({ length: 108 }, (_, i) => [i < 12 ? i / 12 : random(), random(), random()]).flat(), 3));
+  const dust = new THREE.Points(sparks, new THREE.ShaderMaterial({
+    ...CLOCK_BLEND, uniforms,
     vertexShader: /* glsl */ `
-      uniform float uAlpha, uFlow, uBack, uRelease, uDrive;
-      varying float vLife, vHeat;
-      varying vec2 vTangent;
+      uniform float uAge, uRelease, uBack, uCold;
+      varying float vAlpha, vSeed, vStar;
       void main() {
-        float life = fract(position.x + uFlow * (0.36 + 0.29 * position.z));
-        float a = 6.2831853 * position.y + uDrive * (0.26 + 0.24 * position.z) + life * 1.24;
-        float r = 1.65 + (13.3 + position.z * 3.2) * pow(1.0 - life, 0.68);
-        r += uRelease * (3.0 + 5.0 * position.z);
-        vec2 ray = vec2(cos(a), sin(a));
-        vec4 eye = modelViewMatrix * vec4(ray * r, 0.8 + position.z * 2.4, 1.0);
-        vTangent = normalize((mat3(modelViewMatrix) * vec3(ray + 0.45 * uBack * vec2(ray.y, -ray.x), 0.0)).xy + vec2(0.0001));
-        vHeat = position.z;
-        vLife = sin(life * 3.14159) * uAlpha * (0.84 * uBack + 0.73 * uRelease);
+        vStar = 1.0 - step(12.0, float(gl_VertexID));
+        float a = position.x * 6.2831853, sweep = (uAge - 1.0) / 7.0 - position.x;
+        float outgoing = clamp((uRelease - position.y * 0.29 - position.z * 0.16) * 2.0, 0.0, 1.0);
+        float r = mix(3.8 + position.y * 6.4, 9.60, vStar);
+        a += uBack + outgoing * (0.28 + position.z * 0.43);
+        r += outgoing * (0.98 + position.z * 3.6);
+        vec4 eye = modelViewMatrix * vec4(r * sin(a), r * cos(a), 0.77 + outgoing * position.y * 4.0, 1.0);
+        float written = exp(-abs(sweep) * 16.0) * step(-0.05, sweep);
+        float held = vStar * (0.23 + 0.17 * position.z) * smoothstep(0.0, 0.25, sweep) + written * 0.66;
+        float wound = uCold * (0.13 + 0.31 * position.z);
+        vAlpha = (held + wound) * (1.0 - smoothstep(0.001, 0.20, uRelease));
+        vAlpha += smoothstep(0.0, 0.12, outgoing) * (1.0 - smoothstep(0.68, 1.0, uRelease)) * (0.51 + 0.49 * position.z);
+        vSeed = position.z;
         gl_Position = projectionMatrix * eye;
-        gl_PointSize = clamp((210.0 + 640.0 * position.z * position.z) / max(1.0, -eye.z), 2.0, 34.0);
-      }
-    `,
+        gl_PointSize = clamp((245.0 + 1330.0 * position.z * position.z + 960.0 * vStar) / max(1.0, -eye.z), 2.0, 29.0);
+      }`,
     fragmentShader: /* glsl */ `
-      varying float vLife, vHeat;
-      varying vec2 vTangent;
+      uniform float uCold;
+      varying float vAlpha, vSeed, vStar;
       void main() {
-        vec2 p = gl_PointCoord - 0.5;
-        p.y = -p.y;
-        float longAxis = dot(vTangent, p), shortAxis = dot(vec2(-vTangent.y, vTangent.x), p);
-        float trail = exp(-abs(longAxis + 0.12) * 8.5 - shortAxis * shortAxis * 145.0);
-        float core = exp(-length(vec2(longAxis - 0.18, shortAxis * 1.7)) * 19.0);
-        float a = (0.75 * trail + 1.3 * core) * vLife;
-        if (a < 0.008) discard;
-        gl_FragColor = vec4(mix(vec3(1.0, 0.26, 0.035), vec3(1.0, 0.82, 0.47), vHeat), a);
-        ${colourSpace}
-      }
-    `,
+        vec2 p = abs(gl_PointCoord * 2.0 - 1.0);
+        float r = length(p);
+        float plume = exp(-r * r * 9.0) * 0.27;
+        float cross = exp(-p.x * 22.0 - p.y * 3.3) + exp(-p.y * 24.0 - p.x * 4.1);
+        float heart = exp(-r * r * 49.0);
+        float alpha = min(1.0, (plume + cross * (0.42 + 0.25 * vStar) + heart) * vAlpha);
+        if (alpha < 0.008) discard;
+        vec3 gold = mix(vec3(1.46, 0.67, 0.23), vec3(2.23, 1.71, 1.10), vSeed);
+        gl_FragColor = vec4(mix(gold, vec3(1.91, 1.78, 1.47), uCold), alpha);
+      }`,
   }));
-  dust.renderOrder = 7;
+  dust.renderOrder = 6;
   dust.frustumCulled = false;
   root.add(dust);
 
   const facing = new THREE.Vector3(), eye = new THREE.Vector3();
-  let placed = false, lastStop = 0, lastRelease = 0;
-  const settle = (age) => 1 - (1 - clamp(age / STOP_TRANSITION, 0, 1)) ** 3;
-  const resume = (age) => 2.6 * Math.max(0, age) ** 1.65;
-
+  let placed = false, winding = 0, releaseFrom = 0;
   function clear() {
-    placed = false;
-    root.visible = false;
-    alpha.value = drive.value = rewind.value = flow.value = release.value = lastStop = lastRelease = 0;
+    placed = root.visible = false;
+    winding = releaseFrom = uniforms.uBack.value = uniforms.uCold.value = uniforms.uRelease.value = uniforms.uAge.value = 0;
+    uniforms.uAngle.value.fill(0);
   }
 
   return {
     place(feet, dir) {
       clear();
       placed = true;
-      facing.set(dir?.x ?? 0, 0, dir?.z ?? -1);
-      const horizontal = facing.length();
+      const horizontal = Math.hypot(dir?.x ?? 0, dir?.z ?? 0);
       if (horizontal < 0.001) facing.set(0, 0, -1);
-      else facing.multiplyScalar(1 / horizontal);
-      eye.set(feet.x, feet.y + 1.65, feet.z);
-      root.position.set(feet.x, feet.y + 7.8 + 30 * clamp(dir?.y ?? 0, -0.20, 0.96), feet.z);
-      root.position.addScaledVector(facing, 32 * clamp(horizontal, 0.40, 1));
+      else facing.set(dir.x / horizontal, 0, dir.z / horizontal);
+      eye.copy(feet).y += 1.65;
+      root.position.copy(feet).addScaledVector(facing, 86 - 30 * smoothstep(dir?.y ?? 0, 0.42, 0.97));
+      root.position.y += 52 + 52 * smoothstep(dir?.y ?? 0, 0.42, 0.98);
       root.lookAt(eye);
     },
-    update(dt, phase, stopAge, releaseAge, speed, warming = false) {
-      if (warming) {
-        if (!placed) root.visible = dust.visible = true;
-        return;
-      }
-      if (!placed || (phase === 'idle' && releaseAge >= RELEASE)) {
-        clear();
-        return;
-      }
-
-      const easing = 1 - Math.exp(-dt * 11);
-      rewind.value += ((phase === 'back' ? 1 : 0) - rewind.value) * easing;
-      if (phase === 'idle') {
-        drive.value -= resume(releaseAge) - resume(lastRelease);
-        lastRelease = releaseAge;
-        release.value = releaseAge / RELEASE;
-        flow.value -= dt * (0.4 + 1.8 * release.value);
-        alpha.value = 1 - smoothstep(releaseAge, 0.12, RELEASE);
-      } else {
-        drive.value -= 0.69 * (settle(stopAge) - settle(lastStop));
-        lastStop = stopAge;
-        if (phase === 'back') {
-          const rate = Math.max(0.25, speed);
-          drive.value += dt * rate * 1.32;
-          flow.value += dt * (0.45 + 0.9 * rate);
-        }
-        alpha.value = smoothstep(stopAge, 0.025, 0.35);
-      }
-      root.visible = alpha.value > 0;
-      dust.visible = rewind.value > 0.015 || release.value > 0;
-    },
     clear,
+    update(dt, phase, stopAge, releaseAge, speed, warmingNow = false) {
+      if (!placed) { root.visible = warmingNow; return; }
+      if (phase === 'idle' && releaseAge >= CLOCK_RELEASE) { clear(); return; }
+      const age = Math.floor((stopAge + 1e-6) / TIME_BEAT);
+      const back = phase === 'back', leaving = phase === 'idle';
+      if (back) winding = (winding + dt * (2.9 + speed * 2.2)) % (12 * TURN);
+      uniforms.uCold.value += ((back ? 1 : 0) - uniforms.uCold.value) * (1 - Math.exp(-dt * 15));
+      if (!leaving) releaseFrom = age;
+      const release = leaving ? clamp(releaseAge / CLOCK_RELEASE, 0, 1) : 0;
+      uniforms.uAge.value = leaving ? releaseFrom : age;
+      uniforms.uRelease.value = release;
+      uniforms.uBack.value = winding / 3;
+      const lock = 1 - smoothstep(uniforms.uAge.value * TIME_BEAT, 10 * TIME_BEAT, CLOCK_REST);
+      const angles = uniforms.uAngle.value;
+      angles[ROLES.dial] = winding / 6 - lock * 0.19;
+      angles[ROLES.minute] = -0.91 + winding - lock * 1.10;
+      angles[ROLES.hour] = 1.14 + winding / 12 - lock * 0.57;
+      angles[ROLES.wheel] = winding * 2.0;
+      angles[ROLES.pinion] = Math.PI - Math.PI / 12 - winding * 3.0;
+      root.visible = true;
+    },
   };
 }

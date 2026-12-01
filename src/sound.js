@@ -14,7 +14,7 @@ import { FALL, HEIGHTS } from './blast.js';
 import { SHUT } from './hole.js';
 import { BOB } from './player.js';
 import { SITES } from './structures.js';
-import { STOP_TRANSITION } from './time-visual.js';
+import { CLOCK_REST, CLOCK_RELEASE, STOP_TRANSITION, TIME_BEAT } from './time-visual.js';
 
 // The rate the sound is made at. A sound card may run at another (44.1 kHz is common, a headset on a call far lower):
 // the browser is asked for this one all the same and converts, so it sounds as it was made. If it will not, the
@@ -1416,8 +1416,8 @@ export function createSound({ offline = 0 } = {}) {
   /** Something has happened that birds fly from: they are not heard for so many seconds, and then come back slowly. */
   let backIn = 16;
   // (`back`: how long they take to return: a long while after anything great, a few seconds after a small thing)
-  // 时间机关的声音在耳滤波之后进入主混音。倒放使用同一段发条录波的反向样本。
-  const timeBus = G(1), clockSources = new Set();
+  // 时钟在耳滤波之后进入混音，钟声的余音可以跨过机关切换。
+  const timeBus = G(1), clockSources = new Map();
   timeBus.connect(pre);
   const clockBuffer = (length, modes, grit) => {
     const buffer = ctx.createBuffer(1, Math.floor(RATE * length), RATE), data = buffer.getChannelData(0);
@@ -1431,19 +1431,24 @@ export function createSound({ offline = 0 } = {}) {
   };
   const click = clockBuffer(0.16, [[353, 0.19, 29], [781, 0.18, 45], [2077, 0.21, 58], [3139, 0.12, 70]], 0.43);
   const latch = clockBuffer(0.48, [[57, 0.48, 10], [109, 0.29, 17], [421, 0.24, 26], [1667, 0.24, 46]], 0.58);
+  const bell = clockBuffer(1.65, [[110, 0.12, 4], [221, 0.29, 2.9], [374, 0.18, 3.7],
+    [443, 0.25, 3.2], [585, 0.12, 5.8], [890, 0.12, 6.5], [1217, 0.08, 9.5], [1771, 0.054, 12]], 0.07);
   const reversedClick = ctx.createBuffer(1, click.length, RATE);
   reversedClick.getChannelData(0).set(click.getChannelData(0).slice().reverse());
   let clickIn = 0, swellIn = 0, timeLocked = false, paused = false;
-  function trackClock(source) {
-    clockSources.add(source);
+  function trackClock(source, at, signal, ringing = false) {
+    const gate = G(1);
+    chain(signal, gate, timeBus);
+    clockSources.set(source, { at, gate, ringing });
     source.onended = () => clockSources.delete(source);
   }
-  function clockHit(buffer, at, rate, gain) {
+  function clockHit(buffer, at, rate, gain, ringing = false) {
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     source.playbackRate.value = rate;
-    chain(source, G(gain), timeBus);
-    trackClock(source);
+    const level = G(gain);
+    source.connect(level);
+    trackClock(source, at, level, ringing);
     source.start(at);
   }
   function clockAir(at, from, to, lasts, level, reversed = false) {
@@ -1451,8 +1456,8 @@ export function createSound({ offline = 0 } = {}) {
     env(band.frequency, at, [[0, from], [lasts, to]], true);
     env(e.gain, at, [[0, 0.0001], [reversed ? lasts * 0.94 : 0.02, level], [lasts, 0.0001]], true);
     const source = noise('pink', at, at + lasts + 0.02);
-    chain(source, band, e, timeBus);
-    trackClock(source);
+    chain(source, band, e);
+    trackClock(source, at, e);
   }
   function clockMix(at, wait = 0) {
     ears.frequency.cancelScheduledValues(at);
@@ -1462,26 +1467,35 @@ export function createSound({ offline = 0 } = {}) {
   }
   function clockCue(what, at) {
     if (what !== 'stop' && what !== 'back' && what !== 'still' && what !== 'go' && what !== 'reset') return;
-    for (const source of clockSources) source.stop(at);
-    clockSources.clear();
+    for (const [source, voice] of clockSources) {
+      if (voice.ringing && voice.at < at && (what === 'back' || what === 'still')) continue;
+      voice.gate.gain.setTargetAtTime(0, at, 0.012);
+      source.stop(voice.at >= at ? at : at + 0.062);
+      clockSources.delete(source);
+    }
     if (what === 'stop') {
       timeLocked = true;
-      clockAir(at, 2650, 240, STOP_TRANSITION * 0.94, 0.82);
-      for (const [offset, pitch] of [[0.015, 1.62], [0.066, 1.37], [0.14, 1.07], [0.25, 0.77]]) clockHit(click, at + offset, pitch, 0.78);
-      clockHit(latch, at + STOP_TRANSITION * 0.86, 0.92, 1.30);
+      clockAir(at, 2350, 215, STOP_TRANSITION * 0.94, 0.68);
+      clockHit(bell, at + 2 * TIME_BEAT, 0.75, 0.46, true);
+      for (const [beat, pitch] of [[3, 1.48], [6, 1.20], [10, 0.94], [14, 0.75]]) {
+        clockHit(click, at + beat * TIME_BEAT, pitch, 0.51);
+      }
+      clockHit(latch, at + CLOCK_REST, 0.92, 0.93);
+      clockHit(bell, at + CLOCK_REST, 1, 0.94, true);
       clockMix(at, STOP_TRANSITION * 0.64);
     } else if (what === 'back') {
       clickIn = swellIn = 0;
       clockHit(reversedClick, at, 0.75, 1.12);
     } else if (what === 'still') {
-      clockHit(latch, at, 1.36, 0.68);
+      clockHit(latch, at, 1.36, 0.61);
     } else {
       timeLocked = false;
       clockMix(at, what === 'go' ? 0.11 : 0);
       if (what === 'go') {
-        clockHit(latch, at, 1.34, 1.05);
-        clockAir(at, 230, 2480, 0.43, 0.72, true);
-        for (const [offset, pitch] of [[0.14, 0.76], [0.24, 1.1], [0.31, 1.42], [0.36, 1.71]]) clockHit(click, at + offset, pitch, 0.58);
+        clockHit(latch, at, 1.34, 0.82);
+        clockAir(at, 340, 3200, CLOCK_RELEASE * 0.91, 0.76, true);
+        clockHit(bell, at + 3 * TIME_BEAT, 2.0, 0.39, true);
+        clockHit(bell, at + 8 * TIME_BEAT, 2.98, 0.24, true);
       }
     }
   }
@@ -1496,7 +1510,8 @@ export function createSound({ offline = 0 } = {}) {
     if (time.phase !== 'back') return;
     const speed = Math.max(0.4, time.back);
     if ((clickIn -= dt) <= 0) {
-      clockHit(reversedClick, at, 0.88 + 0.24 * speed + R() * 0.16, 0.72);
+      clockHit(reversedClick, at, 0.90 + 0.28 * speed + R() * 0.13, 0.60);
+      clockHit(click, at + TIME_BEAT * 0.5, 1.19 + 0.18 * speed, 0.36);
       clickIn = Math.max(0.085, 0.35 / (0.6 + 0.76 * speed));
     }
     if ((swellIn -= dt) <= 0) {

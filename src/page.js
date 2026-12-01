@@ -222,7 +222,10 @@ export function createPage(renderer, samples = 4) {
         }
         at = clamp(at, vec2(0.002), vec2(0.998));
         float cLod = cEdge * cFocus * 2.4;
-        vec3 c = textureLod(tDrawn, at, cLod).rgb;
+        vec4 drawn = textureLod(tDrawn, at, cLod);
+        vec3 c = drawn.rgb;
+        // 时钟墨色用半浮点的负 alpha 标记，仍随场景深度遮挡和多重采样解析。
+        float clockInk = clamp(-drawn.a, 0.0, 1.0);
         // (the colours part toward the edge of the view: as it is aimed, and as it comes back from the instant)
         float cSplit = uCutFx.w + cFocus * cEdge * 2.6;
         if (cSplit > 0.0) { vec2 fo = (vUv - 0.5) * min(cSplit, 2.6) * 0.009; c.r = textureLod(tDrawn, clamp(at + fo, vec2(0.002), vec2(0.998)), cLod).r; c.b = textureLod(tDrawn, clamp(at - fo, vec2(0.002), vec2(0.998)), cLod).b; }
@@ -269,10 +272,10 @@ export function createPage(renderer, samples = 4) {
           c = mix(c, dustC * (0.9 + 0.25 * jit), cover * 0.98);
         }
         // time wound back: the colours part, more toward the edge of the view, and the picture is drawn out along the way to its middle
-        if (uRewind > 0.0) {
+        if (uRewind > 0.0 && clockInk < 0.999) {
           vec2 rd = at - 0.5, off = rd * length(rd * asp0) * 0.03 * uRewind; vec3 acc = vec3(0.0);
           for (int i = 0; i < 4; i++) { float k = float(i) / 3.0; acc += vec3(textureLod(tDrawn, at - off * (0.5 + k), 0.0).r, textureLod(tDrawn, at - off * k * 0.5, 0.0).g, textureLod(tDrawn, at + off * (0.4 + k), 0.0).b); }
-          c = mix(c, acc * 0.25, min(1.0, uRewind * 1.4));
+          c = mix(c, acc * 0.25, min(1.0, uRewind * 1.4) * (1.0 - clockInk));
         }
         // (and all that is seen is drawn out toward it)
         if (uHoleB.z > 0.0 && hworld > 0.5) { vec2 to = (uHole.xy - at) * uHoleB.z; vec3 acc = c; float got = 1.0, hj = hash(gl_FragCoord.xy + 3.0); for (int i = 0; i < 10; i++) { vec2 q = at + to * (float(i) + hj) * 0.1; float back = step(0.011, textureLod(tDepth, q, 0.0).r); acc += textureLod(tDrawn, q, 0.0).rgb * back; got += back; } c = acc / got; }
@@ -464,8 +467,8 @@ export function createPage(renderer, samples = 4) {
             c = mix(c, uCutStep.y > 2.5 ? INDIGO : mix(GOLD, LIGHT, 0.4), min(I, 1.0));
           }
         }
-        if (timeChanging) c = timeTransition(c, wave, stop, release);
-        else if (uTimeStop.x > 0.0) c = timeStill(c, uTimeStop.y);
+        if (timeChanging) c = mix(timeTransition(c, wave, stop, release), c, clockInk);
+        else if (uTimeStop.x > 0.0) c = mix(timeStill(c, uTimeStop.y), c, clockInk);
         outC = vec4(c, 1.0);
       }`,
   });
@@ -484,6 +487,17 @@ export function createPage(renderer, samples = 4) {
   fastStage.add(fastQuad);
   const flat = new THREE.Camera(), v = new THREE.Vector3(), fwd = new THREE.Vector3();
   const domeAt = new THREE.Vector3();
+  const timeHandLights = [];
+  const keepTimeInk = (object) => {
+    const m = object.material;
+    if (!m?.transparent || m.blending !== THREE.AdditiveBlending) return;
+    timeHandLights.push(m);
+    m.blending = THREE.CustomBlending;
+    m.blendSrc = m.premultipliedAlpha ? THREE.OneFactor : THREE.SrcAlphaFactor;
+    m.blendDst = THREE.OneFactor;
+    m.blendSrcAlpha = THREE.ZeroFactor;
+    m.blendDstAlpha = THREE.OneFactor;
+  };
   let sunDim = 1;
   const canFast = () => {
     const u = print.uniforms;
@@ -589,6 +603,7 @@ export function createPage(renderer, samples = 4) {
       const facing = fwd.dot(sun);
       v.copy(camera.position).addScaledVector(sun, 1000).project(camera);
       const u = print.uniforms;
+      const time = u.uTimeStop.value;
       u.uSunUv.value.set(v.x * 0.5 + 0.5, v.y * 0.5 + 0.5, facing > 0 ? Math.min(1, facing * 1.6) * sunDim : 0);
       const fast = canFast();
       // 没有后处理读取场景深度时，不把多重采样深度复制到纹理。
@@ -603,7 +618,11 @@ export function createPage(renderer, samples = 4) {
       if (hand) {
         scene.texture.generateMipmaps = true;
         scene.resolveDepthBuffer = depth;
+        // 光片只叠颜色，不盖掉钟阵标记；实体杖身仍然盖住钟阵。
+        if (time.x > 0 || time.z < STOP_TRANSITION || time.w < RELEASE_TRANSITION || u.uRewind.value > 0) hand.scene.traverse(keepTimeInk);
         renderer.render(hand.scene, hand.camera);
+        for (const material of timeHandLights) material.blending = THREE.AdditiveBlending;
+        timeHandLights.length = 0;
       }
       renderer.setRenderTarget(null);
       renderer.render(fast ? fastStage : stage, flat);
